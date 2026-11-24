@@ -19,6 +19,7 @@ import {
   type FailureContext,
   type SubmitFailureReport,
 } from '@/lib/domain/submit-failure'
+import { referralDetailPrompt, referralDetailToSave } from '@/lib/domain/waitlist-referral'
 
 interface Props {
   open: boolean
@@ -151,8 +152,10 @@ export function NewWaitlistEntryModal({ open, onClose, therapists }: Props) {
           childAgeText: childAgeText || null,
           hasPreviousEvaluation,
           referralChannel: referralChannel || null,
-          referralChannelOther:
-            referralChannel === 'otro' ? referralChannelOther || null : null,
+          referralChannelOther: referralDetailToSave(
+            referralChannel || null,
+            referralChannelOther,
+          ),
           interestText: interestText || null,
         })
       } catch (err) {
@@ -331,20 +334,12 @@ export function NewWaitlistEntryModal({ open, onClose, therapists }: Props) {
               ))}
             </select>
           </Field>
-          <Field
-            label={referralChannel === 'otro' ? 'Especificá (Otro)' : 'Detalle del referente (opcional)'}
-          >
+          <Field label={referralDetailPrompt(referralChannel).label}>
             <input
               type="text"
               value={referralChannelOther}
               onChange={(e) => setReferralChannelOther(e.target.value)}
-              placeholder={
-                referralChannel === 'medico'
-                  ? 'Nombre del médico'
-                  : referralChannel === 'colegio'
-                  ? 'Nombre del colegio'
-                  : 'Detalle'
-              }
+              placeholder={referralDetailPrompt(referralChannel).placeholder}
               disabled={!referralChannel}
               className="w-full rounded-md border border-fm-outline-variant/30 bg-white px-2 py-1.5 text-sm disabled:bg-fm-surface-container"
             />

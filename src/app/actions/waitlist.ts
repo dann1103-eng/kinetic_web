@@ -8,6 +8,7 @@ import {
   serverFailureFromException,
   type ServerFailure,
 } from '@/lib/domain/submit-failure'
+import { referralDetailToSave } from '@/lib/domain/waitlist-referral'
 import type { ReferralChannel, ServiceType, WaitlistEntry } from '@/types/db'
 
 const COORD_ROLES = [
@@ -110,7 +111,10 @@ export async function createWaitlistEntry(
         has_previous_evaluation:
           input.hasPreviousEvaluation === undefined ? null : input.hasPreviousEvaluation,
         referral_channel: input.referralChannel ?? null,
-        referral_channel_other: input.referralChannelOther?.trim() || null,
+        referral_channel_other: referralDetailToSave(
+          input.referralChannel,
+          input.referralChannelOther,
+        ),
         interest_text: input.interestText?.trim() || null,
       })
       .select('*')

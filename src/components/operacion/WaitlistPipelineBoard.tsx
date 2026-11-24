@@ -18,7 +18,6 @@ import { CSS } from '@dnd-kit/utilities'
 import {
   PHASE_GROUP_COLORS,
   PHASE_GROUP_LABELS,
-  REFERRAL_CHANNEL_LABELS,
   SERVICE_TYPE_LABELS,
   type IntakePhaseCatalogEntry,
   type PhaseGroupNumber,
@@ -27,6 +26,7 @@ import {
 import { groupPhaseCatalog } from '@/lib/domain/intake-pipeline'
 import { advanceWaitlistPhase } from '@/app/actions/intake-pipeline'
 import { daysSinceAdded } from '@/lib/domain/waitlist-alerts'
+import { formatReferral } from '@/lib/domain/waitlist-referral'
 import { WaitlistComments } from './WaitlistComments'
 
 interface Props {
@@ -485,8 +485,11 @@ function CardBody({
                 </span>
               )}
               {entry.referral_channel && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-fm-secondary/10 text-fm-secondary">
-                  {REFERRAL_CHANNEL_LABELS[entry.referral_channel]}
+                <span
+                  className="text-[10px] px-1.5 py-0.5 rounded bg-fm-secondary/10 text-fm-secondary truncate max-w-full"
+                  title={formatReferral(entry.referral_channel, entry.referral_channel_other) ?? undefined}
+                >
+                  {formatReferral(entry.referral_channel, entry.referral_channel_other)}
                 </span>
               )}
             </div>
@@ -647,10 +650,7 @@ function DetailModal({
                 {entry.referral_channel && (
                   <Row
                     label="Conoció por"
-                    value={
-                      REFERRAL_CHANNEL_LABELS[entry.referral_channel] +
-                      (entry.referral_channel_other ? ` (${entry.referral_channel_other})` : '')
-                    }
+                    value={formatReferral(entry.referral_channel, entry.referral_channel_other)}
                   />
                 )}
                 {therapist && <Row label="Terapista preferida" value={therapist} />}

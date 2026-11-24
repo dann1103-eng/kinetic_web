@@ -6,7 +6,6 @@ import Link from 'next/link'
 import {
   PHASE_GROUP_COLORS,
   PHASE_GROUP_LABELS,
-  REFERRAL_CHANNEL_LABELS,
   SERVICE_TYPE_LABELS,
   type IntakePhaseCatalogEntry,
   type PhaseGroupNumber,
@@ -14,6 +13,7 @@ import {
 } from '@/types/db'
 import { groupPhaseCatalog } from '@/lib/domain/intake-pipeline'
 import { daysSinceAdded } from '@/lib/domain/waitlist-alerts'
+import { formatReferral } from '@/lib/domain/waitlist-referral'
 import { advanceWaitlistPhase } from '@/app/actions/intake-pipeline'
 import { TransformWaitlistModal } from './TransformWaitlistModal'
 import { WaitlistComments } from './WaitlistComments'
@@ -205,8 +205,7 @@ export function WaitlistTable({
                     {e.referral_channel && (
                       <p>
                         <span className="font-semibold">Conoció por:</span>{' '}
-                        {REFERRAL_CHANNEL_LABELS[e.referral_channel]}
-                        {e.referral_channel_other && ` (${e.referral_channel_other})`}
+                        {formatReferral(e.referral_channel, e.referral_channel_other)}
                       </p>
                     )}
                     {e.interest_text && (
