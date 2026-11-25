@@ -38,6 +38,7 @@ import {
   type MorningGroupSelection,
   type MorningCandidateOut,
 } from './MorningProgramCycleSection'
+import type { PreviousCycleDays } from '@/lib/domain/morning-days'
 
 interface Props {
   childId: string
@@ -51,6 +52,9 @@ interface Props {
   /** Fase del niño — para avisar si está en pausa (generar le agenda el mes
    *  completo, y desde el cobro automático eso además se le cobra). */
   childPhaseCode?: string | null
+  /** Ciclos anteriores del niño — de ahí salen los días con los que arranca su
+   *  programa matutino (en vez de marcar siempre todos los días del grupo). */
+  previousCycles?: PreviousCycleDays[]
   onClose: () => void
   onCreated: (cycle: MonthlySessionCycle) => void
 }
@@ -124,6 +128,7 @@ export function NewMonthlyCycleModal({
   enrolledProgram,
   existingPeriods,
   childPhaseCode,
+  previousCycles,
   onClose,
   onCreated,
 }: Props) {
@@ -578,6 +583,7 @@ export function NewMonthlyCycleModal({
               value={morning}
               onChange={setMorning}
               onCandidatesChange={setMorningCandidates}
+              previousCycles={previousCycles}
             />
           )}
 

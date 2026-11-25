@@ -11,6 +11,7 @@ import {
   computeMorningCandidates,
   type MorningCandidate,
 } from '@/lib/domain/billing/morning-candidates'
+import { suggestAttendanceDays, type PreviousCycleDays } from '@/lib/domain/morning-days'
 import type { MorningProgram, MonthlyCandidateAppointment } from '@/types/db'
 import { DraggableCycleCalendar } from './DraggableCycleCalendar'
 
@@ -50,6 +51,11 @@ interface Props {
   onChange: (next: MorningGroupSelection) => void
   /** Emite las citas matutinas finales (previsualizadas/iteradas). */
   onCandidatesChange: (candidates: MorningCandidateOut[]) => void
+  /**
+   * Ciclos anteriores del niño: de ahí salen los días con los que arranca al
+   * elegir un grupo. Sin ellos arranca con todos los días del grupo.
+   */
+  previousCycles?: PreviousCycleDays[]
 }
 
 function toOut(c: MorningCandidate | MonthlyCandidateAppointment): MorningCandidateOut {
@@ -62,6 +68,7 @@ export function MorningProgramCycleSection({
   value,
   onChange,
   onCandidatesChange,
+  previousCycles,
 }: Props) {
   const [groups, setGroups] = useState<ProgramGroupWithStaff[]>([])
   const [loadingGroups, setLoadingGroups] = useState(true)
@@ -116,8 +123,21 @@ export function MorningProgramCycleSection({
 
   function selectGroup(groupId: string) {
     const g = groups.find((x) => x.id === groupId)
-    // Por default el niño asiste todos los días del grupo (ajustable).
-    onChange({ groupId, attendanceDays: g ? [...g.meeting_days] : [] })
+    // Los días con los que arranca son los del último ciclo del niño en ese grupo
+    // (ajustables). Sin historial en el grupo, todos los días del grupo. Antes
+    // siempre arrancaban todos marcados y un niño de martes y jueves quedaba
+    // agendado los cinco días si nadie los desmarcaba (nov-2026).
+    onChange({
+      groupId,
+      attendanceDays: g
+        ? suggestAttendanceDays({
+            groupId,
+            groupMeetingDays: [...g.meeting_days],
+            periodMonth,
+            previousCycles: previousCycles ?? [],
+          })
+        : [],
+    })
   }
 
   function toggleDay(code: string) {

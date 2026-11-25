@@ -504,6 +504,12 @@ export function MonthlyCyclesSection({
           enrolledProgram={enrolledProgram}
           existingPeriods={cycles.filter((c) => c.status !== 'cancelled').map((c) => c.period_month)}
           childPhaseCode={childPhaseCode}
+          previousCycles={cycles.map((c) => ({
+            period_month: c.period_month,
+            program_group_id: c.program_group_id ?? null,
+            attendance_days: c.attendance_days ?? null,
+            status: c.status,
+          }))}
           onClose={() => setShowCreate(false)}
           onCreated={(cycle) => {
             if (cycle?.id) {

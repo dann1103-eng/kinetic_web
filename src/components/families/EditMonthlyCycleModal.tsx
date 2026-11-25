@@ -24,6 +24,7 @@ import {
   isMonthlyFlatEntry,
   therapyLineAmount,
 } from '@/lib/domain/billing/monthly-flat'
+import { morningCandidatesKey, morningSelectionChanged } from '@/lib/domain/morning-days'
 import { DiscountFields } from './DiscountFields'
 import { DraggableCycleCalendar, candidateSignature } from './DraggableCycleCalendar'
 import {
@@ -74,6 +75,21 @@ export function EditMonthlyCycleModal({ childId, plan, cycle, enrolledProgram, o
     attendanceDays: cycle.attendance_days ?? [],
   })
   const [morningCandidates, setMorningCandidates] = useState<MorningCandidateOut[]>([])
+  // Lo que tenía el ciclo al abrirlo: sin cambios acá no hay nada que recrear. El
+  // calendario de este diálogo se RECALCULA del patrón del grupo (no carga lo ya
+  // agendado), así que recrear las citas por costumbre devolvía las fechas que
+  // se habían quitado a mano —las vacaciones— con solo corregir un precio.
+  const [originalMorning] = useState(() => ({
+    groupId: cycle.program_group_id ?? null,
+    days: cycle.attendance_days ?? [],
+  }))
+  // Primer calendario calculado con la selección original: contra él se detecta
+  // si alguien movió o quitó una cita.
+  const [morningBaseline, setMorningBaseline] = useState<string | null>(null)
+  function handleMorningCandidates(next: MorningCandidateOut[]) {
+    setMorningCandidates(next)
+    setMorningBaseline((prev) => prev ?? morningCandidatesKey(next))
+  }
 
   // Detalle de cobro: precargado del SNAPSHOT del ciclo (lo que se cobra hoy).
   const snapshotTherapies = useMemo(() => {
@@ -350,6 +366,15 @@ export function EditMonthlyCycleModal({ childId, plan, cycle, enrolledProgram, o
       setError('Seleccioná el grupo del programa matutino.')
       return
     }
+    // Solo se tocan las citas matutinas si cambió algo de lo matutino.
+    const morningDirty =
+      enrolledProgram &&
+      morningSelectionChanged({
+        original: originalMorning,
+        current: { groupId: morning.groupId, days: morning.attendanceDays },
+        calendarEdited:
+          morningBaseline !== null && morningCandidatesKey(morningCandidates) !== morningBaseline,
+      })
     startSave(async () => {
       const res = await editMonthlyCycle({
         cycleId: cycle.id,
@@ -374,9 +399,9 @@ export function EditMonthlyCycleModal({ childId, plan, cycle, enrolledProgram, o
         // agenda sin que nadie lo viera.
         appointmentsOverride: regenerate ? editedCandidates : null,
         // Programa matutino: grupo + días + citas iteradas.
-        programGroupId: enrolledProgram ? morning.groupId : null,
-        attendanceDays: enrolledProgram ? morning.attendanceDays : null,
-        morningAppointments: enrolledProgram && morningCandidates.length > 0 ? morningCandidates : null,
+        programGroupId: morningDirty ? morning.groupId : null,
+        attendanceDays: morningDirty ? morning.attendanceDays : null,
+        morningAppointments: morningDirty && morningCandidates.length > 0 ? morningCandidates : null,
       })
       if (!res.ok) {
         setError(res.error)
@@ -414,8 +439,14 @@ export function EditMonthlyCycleModal({ childId, plan, cycle, enrolledProgram, o
               periodMonth={periodMonth}
               value={morning}
               onChange={setMorning}
-              onCandidatesChange={setMorningCandidates}
+              onCandidatesChange={handleMorningCandidates}
             />
+          )}
+          {enrolledProgram && (
+            <p className="text-[11px] text-fm-on-surface-variant -mt-2">
+              Las citas matutinas ya agendadas no se tocan al guardar, salvo que cambiés el grupo,
+              los días o el calendario de arriba.
+            </p>
           )}
 
           {/* Detalle de cobro */}

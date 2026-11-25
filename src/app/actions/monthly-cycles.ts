@@ -39,6 +39,8 @@ import { computeMorningCandidates } from '@/lib/domain/billing/morning-candidate
 import {
   applyGroupMembership,
   isCycleMonthInFuture,
+  restoreMembershipDays,
+  snapshotMembershipDays,
   syncGroupMembershipsToCurrentMonth,
 } from '@/lib/domain/group-membership-sync'
 import { stripUnplannedServices } from '@/lib/domain/agenda-plan-sync'
@@ -543,6 +545,12 @@ export async function confirmMonthlyPaymentAndGenerate(
   const discountError = validateDiscount({ kind: discountKind, value: discountValue })
   if (discountError) return { ok: false, error: discountError }
 
+  // El RPC reescribe los días del niño en el grupo con los de este ciclo, sea del
+  // mes que sea. Se guardan antes para devolverlos si el ciclo es de un mes futuro.
+  const membershipDaysBefore = input.programGroupId
+    ? await snapshotMembershipDays(createAdminClient(), input.childId)
+    : null
+
   const { data, error } = await supabase.rpc('confirm_monthly_payment_and_generate', {
     p_child_id: input.childId,
     p_period_month: periodMonth,
@@ -685,6 +693,10 @@ export async function confirmMonthlyPaymentAndGenerate(
     // El RPC mueve la membresía al grupo del ciclo sin mirar de qué mes es. Si es
     // un mes futuro, la devuelve al grupo del mes en curso (ver group-membership-sync).
     await syncGroupMembershipsToCurrentMonth(admin, { childIds: [input.childId] })
+    // Lo mismo con los días: los de un mes futuro no tocan la lista de este mes.
+    if (isCycleMonthInFuture(periodMonth, new Date().toISOString())) {
+      await restoreMembershipDays(admin, input.childId, membershipDaysBefore)
+    }
     await regenerateMorningAppointments(admin, {
       childId: input.childId,
       periodMonth,
@@ -743,6 +755,11 @@ export async function generateCycleAgenda(
   const discountValue = Number(input.discountValue ?? 0)
   const discountError = validateDiscount({ kind: discountKind, value: discountValue })
   if (discountError) return { ok: false, error: discountError }
+
+  // Igual que en el flujo combinado: el RPC pisa los días del niño en el grupo.
+  const membershipDaysBefore = input.programGroupId
+    ? await snapshotMembershipDays(createAdminClient(), input.childId)
+    : null
 
   const { data, error } = await supabase.rpc('generate_cycle_agenda', {
     p_child_id: input.childId,
@@ -852,8 +869,12 @@ export async function generateCycleAgenda(
   // Programa matutino: citas por niño + sesiones de grupo (igual que el combinado).
   if (input.programGroupId) {
     const admin = createAdminClient()
-    // Mismo motivo que en el flujo combinado: revertir el salto prematuro de grupo.
+    // Mismo motivo que en el flujo combinado: revertir el salto prematuro de grupo
+    // y devolver los días del mes en curso si este ciclo es de un mes futuro.
     await syncGroupMembershipsToCurrentMonth(admin, { childIds: [input.childId] })
+    if (isCycleMonthInFuture(periodMonth, new Date().toISOString())) {
+      await restoreMembershipDays(admin, input.childId, membershipDaysBefore)
+    }
     await regenerateMorningAppointments(admin, {
       childId: input.childId,
       periodMonth,
