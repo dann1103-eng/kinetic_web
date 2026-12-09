@@ -6,6 +6,7 @@ import {
   type InvoiceChildOption,
 } from '@/components/billing/KineticInvoicePageClient'
 import { listServiceCatalog } from '@/app/actions/service-catalog'
+import { catalogForPeriod, currentMonthSV } from '@/lib/domain/billing/catalog-schedule'
 import type { MorningProgram, ServiceCatalogItem } from '@/types/db'
 
 export const dynamic = 'force-dynamic'
@@ -34,7 +35,10 @@ export default async function NewInvoicePage({
       .order('full_name'),
   ])
 
-  const catalog: ServiceCatalogItem[] = catalogResult.ok ? catalogResult.data : []
+  // Precios que rigen este mes (un aumento programado cuyo mes ya llegó aplica).
+  const catalog: ServiceCatalogItem[] = catalogResult.ok
+    ? catalogForPeriod(catalogResult.data, currentMonthSV())
+    : []
 
   type ChildRow = {
     id: string

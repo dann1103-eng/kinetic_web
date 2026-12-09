@@ -3,6 +3,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { CAN_MANAGE_CATALOG_ROLES } from '@/types/db'
+import { planCatalogPriceWrite, currentMonthSV } from '@/lib/domain/billing/catalog-schedule'
 import type {
   ServiceCatalogItem,
   ServiceCategory,
@@ -215,6 +216,99 @@ export async function setServiceCatalogActive(
     }
     return { ok: false, error: error.message }
   }
+
+  revalidatePath('/catalogos')
+  revalidatePath('/billing/invoices/nueva')
+  return { ok: true, data: data as ServiceCatalogItem }
+}
+
+
+/**
+ * Guarda el precio de un artículo con "vigente desde".
+ *
+ * - `from: 'now'` → cambia el precio actual (lo de siempre).
+ * - `from: 'YYYY-MM'` → programa el cambio: el precio actual NO se toca y el nuevo
+ *   rige desde ese mes. Los ciclos de meses anteriores siguen cotizando al precio
+ *   viejo (ver `catalogForPeriod`).
+ *
+ * Qué columnas se escriben lo decide `planCatalogPriceWrite` (puro, con pruebas):
+ * guardar "ahora" no nombra las columnas de la mig 0188, para que siga andando en
+ * una base donde todavía no se aplicó.
+ */
+export async function setServiceCatalogPrice(
+  id: string,
+  edit: { unit_price_usd: number; unit_price_bk_usd: number | null; from: 'now' | string },
+): Promise<ActionResult<ServiceCatalogItem>> {
+  const auth = await requireAdmin()
+  if ('error' in auth) return { ok: false, error: auth.error }
+
+  if (!Number.isFinite(edit.unit_price_usd) || edit.unit_price_usd < 0) {
+    return { ok: false, error: 'El precio no puede ser negativo.' }
+  }
+  if (edit.unit_price_bk_usd != null && edit.unit_price_bk_usd < 0) {
+    return { ok: false, error: 'El precio BK no puede ser negativo.' }
+  }
+  if (edit.from !== 'now' && !/^\d{4}-\d{2}$/.test(edit.from)) {
+    return { ok: false, error: 'El mes desde el que aplica no es válido.' }
+  }
+
+  const supabase = await createClient()
+  const { data: current, error: readError } = await supabase
+    .from('service_catalog')
+    .select('*')
+    .eq('id', id)
+    .single()
+  if (readError || !current) {
+    return { ok: false, error: readError?.message ?? 'No se encontró el artículo.' }
+  }
+
+  const patch = planCatalogPriceWrite(current as ServiceCatalogItem, currentMonthSV(), edit)
+
+  const { data, error } = await supabase
+    .from('service_catalog')
+    .update({ ...patch, updated_at: new Date().toISOString() })
+    .eq('id', id)
+    .select('*')
+    .single()
+
+  if (error) {
+    // Programar un cambio en una base sin la 0188: la columna no existe.
+    if (/next_(unit_price|price_from)/.test(error.message)) {
+      return {
+        ok: false,
+        error:
+          'Programar un precio a futuro necesita la migración 0188 en la base de datos. Aplicala y volvé a intentar.',
+      }
+    }
+    return { ok: false, error: error.message }
+  }
+
+  revalidatePath('/catalogos')
+  revalidatePath('/billing/invoices/nueva')
+  return { ok: true, data: data as ServiceCatalogItem }
+}
+
+/** Cancela el cambio de precio programado de un artículo (el precio actual no se toca). */
+export async function clearScheduledCatalogPrice(
+  id: string,
+): Promise<ActionResult<ServiceCatalogItem>> {
+  const auth = await requireAdmin()
+  if ('error' in auth) return { ok: false, error: auth.error }
+
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('service_catalog')
+    .update({
+      next_unit_price_usd: null,
+      next_unit_price_bk_usd: null,
+      next_price_from: null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', id)
+    .select('*')
+    .single()
+
+  if (error) return { ok: false, error: error.message }
 
   revalidatePath('/catalogos')
   revalidatePath('/billing/invoices/nueva')

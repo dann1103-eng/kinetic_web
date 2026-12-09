@@ -4,7 +4,15 @@ import { useMemo, useState, useTransition } from 'react'
 import {
   updateServiceCatalogItem,
   setServiceCatalogActive,
+  setServiceCatalogPrice,
+  clearScheduledCatalogPrice,
 } from '@/app/actions/service-catalog'
+import {
+  catalogForPeriod,
+  monthLabelEs,
+  pendingPriceChange,
+  upcomingMonths,
+} from '@/lib/domain/billing/catalog-schedule'
 import { NewCatalogItemModal } from './NewCatalogItemModal'
 import {
   SERVICE_CATEGORY_LABELS,
@@ -19,6 +27,8 @@ type Tab = 'precios' | 'costos'
 
 interface Props {
   items: ServiceCatalogItem[]
+  /** Mes actual en hora SV ('YYYY-MM'): base de las opciones "desde cuándo". */
+  currentMonth: string
 }
 
 function money(n: number | null | undefined): string {
@@ -26,9 +36,12 @@ function money(n: number | null | undefined): string {
   return `$${Number(n).toFixed(2)}`
 }
 
-export function CatalogosClient({ items: initial }: Props) {
+export function CatalogosClient({ items: initial, currentMonth }: Props) {
   const [tab, setTab] = useState<Tab>('precios')
-  const [items, setItems] = useState<ServiceCatalogItem[]>(initial)
+  // `rawItems` es lo que hay en la base; `items` son los precios que RIGEN este mes
+  // (un cambio programado cuyo mes ya llegó se muestra como el precio actual).
+  const [rawItems, setItems] = useState<ServiceCatalogItem[]>(initial)
+  const items = useMemo(() => catalogForPeriod(rawItems, currentMonth), [rawItems, currentMonth])
   const [showInactive, setShowInactive] = useState(false)
   const [newOpen, setNewOpen] = useState(false)
 
@@ -131,7 +144,9 @@ export function CatalogosClient({ items: initial }: Props) {
           <p className="text-xs text-fm-on-surface-variant">
             Precios que se cobran a las familias. <b>Precio BK</b> = tarifa con descuento
             para niños en programa matutino (Blue Kids / Learning Kids / Aula).
-            <b> Quitar</b> no borra el artículo: lo esconde y podés reactivarlo.
+            <b> Quitar</b> no borra el artículo: lo esconde y podés reactivarlo. Al cambiar un
+            precio, elegí <b>desde cuándo aplica</b>: un cambio para un mes futuro no toca los
+            ciclos de los meses anteriores.
           </p>
           {grouped.length === 0 && (
             <p className="text-sm text-fm-on-surface-variant">
@@ -151,12 +166,12 @@ export function CatalogosClient({ items: initial }: Props) {
                       <th className="text-right px-3 py-2 font-semibold w-28">Precio</th>
                       <th className="text-right px-3 py-2 font-semibold w-28">Precio BK</th>
                       <th className="text-center px-3 py-2 font-semibold w-20">Estado</th>
-                      <th className="w-44" />
+                      <th className="w-72" />
                     </tr>
                   </thead>
                   <tbody>
                     {rows.map((it) => (
-                      <PriceRow key={it.id} item={it} onSaved={applyLocal} />
+                      <PriceRow key={it.id} item={it} currentMonth={currentMonth} onSaved={applyLocal} />
                     ))}
                   </tbody>
                 </table>
@@ -232,15 +247,22 @@ function TabButton({
 
 function PriceRow({
   item,
+  currentMonth,
   onSaved,
 }: {
   item: ServiceCatalogItem
+  currentMonth: string
   onSaved: (i: ServiceCatalogItem) => void
 }) {
   const [price, setPrice] = useState(item.unit_price_usd?.toString() ?? '0')
   const [priceBk, setPriceBk] = useState(item.unit_price_bk_usd?.toString() ?? '')
+  // "Desde cuándo" aplica el precio que se está editando: 'now' o 'YYYY-MM'.
+  const [from, setFrom] = useState<string>('now')
   const [error, setError] = useState<string | null>(null)
   const [isPending, start] = useTransition()
+
+  const pending = pendingPriceChange(item, currentMonth)
+  const fromOptions = useMemo(() => upcomingMonths(currentMonth, 12), [currentMonth])
 
   const dirty =
     Number(price) !== Number(item.unit_price_usd ?? 0) ||
@@ -249,10 +271,38 @@ function PriceRow({
   function save() {
     setError(null)
     start(async () => {
-      const res = await updateServiceCatalogItem(item.id, {
+      const res = await setServiceCatalogPrice(item.id, {
         unit_price_usd: Number(price) || 0,
         unit_price_bk_usd: priceBk.trim() === '' ? null : Number(priceBk),
+        from,
       })
+      if (!res.ok) {
+        setError(res.error)
+        return
+      }
+      onSaved(res.data)
+      if (from !== 'now') {
+        // Programado: el precio actual no cambió, así que los campos vuelven a él.
+        setPrice(res.data.unit_price_usd?.toString() ?? '0')
+        setPriceBk(res.data.unit_price_bk_usd?.toString() ?? '')
+      }
+      setFrom('now')
+    })
+  }
+
+  function cancelPending() {
+    if (!pending) return
+    if (
+      !window.confirm(
+        `¿Cancelar el cambio de "${item.name}" programado desde ${monthLabelEs(pending.from)}?\n\n` +
+          'El precio actual se queda como está.',
+      )
+    ) {
+      return
+    }
+    setError(null)
+    start(async () => {
+      const res = await clearScheduledCatalogPrice(item.id)
       if (!res.ok) {
         setError(res.error)
         return
@@ -289,6 +339,22 @@ function PriceRow({
       <td className="px-3 py-1.5">
         <div className="font-medium text-fm-on-surface">{item.name}</div>
         <div className="text-[10px] font-mono text-fm-on-surface-variant">{item.code}</div>
+        {pending && (
+          <div className="mt-1 inline-flex items-center gap-1.5 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-800">
+            <span>
+              Desde <b>{monthLabelEs(pending.from)}</b>: {money(pending.unit_price_usd)}
+              {pending.unit_price_bk_usd != null && <> · BK {money(pending.unit_price_bk_usd)}</>}
+            </span>
+            <button
+              type="button"
+              onClick={cancelPending}
+              disabled={isPending}
+              className="font-medium underline hover:no-underline disabled:opacity-60"
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
         {error && <div className="text-[10px] text-red-600 mt-0.5">{error}</div>}
       </td>
       <td className="px-3 py-1.5 text-right">
@@ -308,14 +374,30 @@ function PriceRow({
       </td>
       <td className="px-3 py-1.5 text-right whitespace-nowrap">
         {dirty && (
-          <button
-            type="button"
-            onClick={save}
-            disabled={isPending}
-            className="text-xs px-2.5 py-1 rounded-lg bg-fm-primary text-white font-medium hover:opacity-90 disabled:opacity-60 mr-1.5"
-          >
-            {isPending ? '…' : 'Guardar'}
-          </button>
+          <>
+            <select
+              value={from}
+              onChange={(e) => setFrom(e.target.value)}
+              disabled={isPending}
+              aria-label="Desde cuándo aplica el precio nuevo"
+              className="text-xs rounded-lg border border-fm-outline-variant/40 bg-white px-1.5 py-1 mr-1.5 text-fm-on-surface"
+            >
+              <option value="now">Aplica desde ya</option>
+              {fromOptions.map((m) => (
+                <option key={m} value={m}>
+                  Desde {monthLabelEs(m)}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={save}
+              disabled={isPending}
+              className="text-xs px-2.5 py-1 rounded-lg bg-fm-primary text-white font-medium hover:opacity-90 disabled:opacity-60 mr-1.5"
+            >
+              {isPending ? '…' : 'Guardar'}
+            </button>
+          </>
         )}
         <button
           type="button"

@@ -4237,6 +4237,16 @@ export interface ServiceCatalogItem {
   morning_program: MorningProgram | null
   days_per_week: number | null
   /**
+   * Cambio de precio PROGRAMADO (mig 0188): desde el mes `next_price_from` rige
+   * `next_unit_price_usd` / `next_unit_price_bk_usd` en vez del precio actual.
+   * Opcionales a propósito: en una base sin la 0188 las columnas no existen y el
+   * catálogo se lee igual (`select('*')`). Ver `catalog-schedule.ts`.
+   */
+  next_unit_price_usd?: number | null
+  next_unit_price_bk_usd?: number | null
+  /** Primer día del mes desde el que aplica el precio nuevo ('YYYY-MM-01'). */
+  next_price_from?: string | null
+  /**
    * Enlace con el enum ServiceType para que el TreatmentPlanEditor pueda
    * jalar el precio automáticamente cuando el usuario elige el tipo de terapia.
    */

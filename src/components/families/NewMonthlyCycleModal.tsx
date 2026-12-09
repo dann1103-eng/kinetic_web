@@ -1,5 +1,6 @@
 'use client'
 
+import { catalogForPeriod } from '@/lib/domain/billing/catalog-schedule'
 import { useEffect, useMemo, useState, useTransition } from 'react'
 import {
   confirmMonthlyPaymentAndGenerate,
@@ -134,6 +135,10 @@ export function NewMonthlyCycleModal({
 }: Props) {
   // Precios por terapia — precargados del CATÁLOGO (no del plan, que ya no
   // guarda precios). La persona que cobra puede editar cada precio.
+  //
+  // El precio depende del MES del ciclo (mig 0188: un aumento programado para
+  // enero no aplica a diciembre), así que el mes se declara primero.
+  const [periodMonth, setPeriodMonth] = useState<string>(defaultPeriodMonth())
   const [priced, setPriced] = useState<PricedTherapy[]>(() =>
     (plan.therapies_json ?? [])
       .filter((t) => t.active)
@@ -145,12 +150,40 @@ export function NewMonthlyCycleModal({
         unit_cost_usd:
           (t.unit_cost_usd && t.unit_cost_usd > 0)
             ? t.unit_cost_usd
-            : catalogPriceFor(therapyCatalog, t.service, enrolledProgram, t.days_per_week),
+            : catalogPriceFor(
+                therapyCatalog ? catalogForPeriod(therapyCatalog, periodMonth) : therapyCatalog,
+                t.service,
+                enrolledProgram,
+                t.days_per_week,
+              ),
         // Modalidad resuelta (explícita o implícita por servicio matutino).
         billing_mode: isMonthlyFlatEntry(t) ? 'monthly_flat' : 'per_session',
         days_per_week: t.days_per_week ?? null,
       })),
   )
+
+  /**
+   * Cambia el mes del ciclo y re-cotiza lo que SIGUE valiendo lo que dio el
+   * catálogo del mes anterior (un precio que alguien editó a mano, o que trajo el
+   * plan, no se toca). Así un ciclo de enero toma el aumento programado y uno de
+   * diciembre no.
+   */
+  function changePeriodMonth(next: string) {
+    if (therapyCatalog && next && next !== periodMonth) {
+      const before = catalogForPeriod(therapyCatalog, periodMonth)
+      const after = catalogForPeriod(therapyCatalog, next)
+      setPriced((prev) =>
+        prev.map((p) => {
+          const planEntry = (plan.therapies_json ?? []).find((t) => t.service === p.service)
+          const days = planEntry?.days_per_week ?? p.days_per_week ?? null
+          const was = catalogPriceFor(before, p.service, enrolledProgram, days)
+          if (p.unit_cost_usd !== was) return p
+          return { ...p, unit_cost_usd: catalogPriceFor(after, p.service, enrolledProgram, days) }
+        }),
+      )
+    }
+    setPeriodMonth(next)
+  }
 
   function patchPrice(idx: number, unit: number) {
     setPriced((prev) => prev.map((p, i) => (i === idx ? { ...p, unit_cost_usd: unit } : p)))
@@ -170,7 +203,6 @@ export function NewMonthlyCycleModal({
     0,
   )
 
-  const [periodMonth, setPeriodMonth] = useState<string>(defaultPeriodMonth())
   // Programa matutino: grupo + días del niño (solo si el niño está inscrito).
   const [morning, setMorning] = useState<MorningGroupSelection>({
     groupId: null,
@@ -558,7 +590,7 @@ export function NewMonthlyCycleModal({
               <input
                 type="month"
                 value={periodMonth}
-                onChange={(e) => setPeriodMonth(e.target.value)}
+                onChange={(e) => changePeriodMonth(e.target.value)}
                 className="w-full rounded-lg border border-fm-outline-variant/30 bg-white px-3 py-2 text-sm"
               />
               {periodAlreadyUsed && (

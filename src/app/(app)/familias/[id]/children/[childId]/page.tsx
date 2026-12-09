@@ -1,3 +1,4 @@
+import { catalogForPeriod, currentMonthSV } from '@/lib/domain/billing/catalog-schedule'
 import { redirect, notFound } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { getEffectiveUser } from '@/lib/auth/effective-user'
@@ -83,6 +84,7 @@ export default async function ChildProfilePage({ params, searchParams }: PagePro
   let therapists: { id: string; full_name: string; role: string }[] = []
   let cycles: MonthlySessionCycle[] = []
   let fullCatalog: import('@/types/db').ServiceCatalogItem[] = []
+  let catalogNow: import('@/types/db').ServiceCatalogItem[] = []
   let dashboardData: Awaited<ReturnType<typeof getChildDashboardData>> | null = null
 
   if (tab === 'resumen') {
@@ -108,6 +110,9 @@ export default async function ChildProfilePage({ params, searchParams }: PagePro
     therapists = (therapistsRaw ?? []) as { id: string; full_name: string; role: string }[]
     cycles = (cyclesRaw ?? []) as MonthlySessionCycle[]
     fullCatalog = (catalogRaw ?? []) as import('@/types/db').ServiceCatalogItem[]
+    // El modal de ciclos recibe `fullCatalog` SIN resolver (cotiza por el mes del ciclo);
+    // el editor de plan y la factura adicional usan los precios que rigen hoy.
+    catalogNow = catalogForPeriod(fullCatalog, currentMonthSV())
   } else {
     dashboardData = await getChildDashboardData(supabase, childId, new Date(), monthParam)
   }
@@ -363,7 +368,7 @@ export default async function ChildProfilePage({ params, searchParams }: PagePro
                 therapists={therapists}
                 canEdit={canEditPlan}
                 enrolledProgram={c.enrolled_program}
-                serviceCatalog={fullCatalog}
+                serviceCatalog={catalogNow}
               />
               <MonthlyCyclesSection
                 childId={childId}
@@ -398,7 +403,7 @@ export default async function ChildProfilePage({ params, searchParams }: PagePro
                     childId={childId}
                     childName={c.preferred_name ?? c.full_name}
                     enrolledProgram={c.enrolled_program}
-                    catalog={fullCatalog}
+                    catalog={catalogNow}
                   />
                 </div>
               )}

@@ -34,6 +34,7 @@ import type {
 import { SERVICE_TYPE_LABELS } from '@/types/db'
 import { daysPerWeekLabel, isMonthlyFlatEntry } from '@/lib/domain/billing/monthly-flat'
 import { withCatalogPrices } from '@/lib/domain/billing/catalog-price'
+import { catalogForPeriod } from '@/lib/domain/billing/catalog-schedule'
 import { computeCarryIns, periodLabel } from '@/lib/domain/billing/carry-ins'
 import { normalizeExtraCharges } from '@/lib/domain/billing/extra-charges'
 
@@ -147,7 +148,12 @@ export async function createInvoiceForCycle(
   const rawTherapies =
     (rawSnapshot as { therapies_json?: TreatmentPlanTherapyEntry[] }).therapies_json ?? []
   const { data: catalogRaw } = await admin.from('service_catalog').select('*')
-  const priced = withCatalogPrices(rawTherapies, (catalogRaw ?? []) as ServiceCatalogItem[])
+  // El precio del catálogo es el del MES del ciclo, no el de hoy: un aumento
+  // programado para enero no toca la factura de diciembre (mig 0188).
+  const priced = withCatalogPrices(
+    rawTherapies,
+    catalogForPeriod((catalogRaw ?? []) as ServiceCatalogItem[], String(cycle.period_month)),
+  )
   if (priced.filled.length > 0) {
     console.warn(
       `[createInvoiceForCycle] ${cycleId}: precios tomados del catálogo para ${priced.filled.map((f) => f.service).join(', ')} (el snapshot los traía en cero).`,

@@ -31,6 +31,7 @@ import { expectedCycleAmount } from '@/lib/domain/billing/cycle-edit'
 import { isMonthlyFlatEntry } from '@/lib/domain/billing/monthly-flat'
 import { extraChargesTotal, normalizeExtraCharges } from '@/lib/domain/billing/extra-charges'
 import { catalogPriceFor } from '@/lib/domain/billing/catalog-price'
+import { catalogForPeriod } from '@/lib/domain/billing/catalog-schedule'
 import {
   amountNetOfRollover,
   billableSessionCounts,
@@ -148,7 +149,9 @@ async function buildChargeSyncPlan(
   // El catálogo se carga SIEMPRE: además de precios para servicios fuera del
   // plan, es el respaldo de las terapias del snapshot que vienen sin precio.
   const { data: catRaw } = await admin.from('service_catalog').select('*')
-  const catalog = (catRaw ?? []) as ServiceCatalogItem[]
+  // Precios del MES del ciclo (mig 0188): un aumento programado a futuro no
+  // re-cotiza los ciclos de meses anteriores.
+  const catalog = catalogForPeriod((catRaw ?? []) as ServiceCatalogItem[], periodMonth)
   const isMorningChild = current.some((t) => t.active !== false && isMonthlyFlatEntry(t))
   const daysPerWeekBy = new Map<string, number | null>(
     current.map((t) => [t.service, t.days_per_week ?? null]),

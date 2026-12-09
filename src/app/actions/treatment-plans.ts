@@ -18,6 +18,7 @@ import { SERVICE_TYPE_LABELS, DAY_OF_WEEK_LABELS } from '@/types/db'
 import { applyDiscount, validateDiscount } from '@/lib/domain/discounts'
 import { therapyLineAmount, isMorningProgramService, planTherapistIds } from '@/lib/domain/billing/monthly-flat'
 import { withCatalogPrices, withPreservedPrices } from '@/lib/domain/billing/catalog-price'
+import { catalogForPeriod } from '@/lib/domain/billing/catalog-schedule'
 import { withPreservedOverrides } from '@/lib/domain/billing/manual-overrides'
 import { withPriorSessionCounts } from '@/lib/domain/billing/agenda-charge-sync'
 import { syncCycleChargeToAgenda } from './cycle-charge-sync'
@@ -467,7 +468,11 @@ export async function upsertTreatmentPlan(
         snapshotTherapies = withPriorSessionCounts(
           withPreservedOverrides(
             withPreservedPrices(
-              withCatalogPrices(therapiesValidated, catalogForPrices).therapies,
+              // Precios del mes de ESTE ciclo (mig 0188), no los de hoy.
+              withCatalogPrices(
+                therapiesValidated,
+                catalogForPeriod(catalogForPrices, String(c.period_month)),
+              ).therapies,
               priorTherapies,
             ),
             priorTherapies,

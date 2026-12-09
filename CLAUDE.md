@@ -348,6 +348,7 @@ Ver sección "Legacy FM — referencia" al final. Sigue activo para pipeline, bi
 | **0183** | **Reposiciones individuales sin botón de iniciar sesión**: `start_therapy_session` (mig 0093) solo aceptaba citas `status='scheduled'` — una reposición nace directamente en `status='replacement'` (`resolve_absence_with_replacement`) y nunca pasa por `'scheduled'`, así que la RPC la rechazaba con `appointment_not_found_or_not_eligible`. Se amplía a `status in ('scheduled', 'replacement')`, misma firma. Acompaña un fix en `BigSessionCard.tsx` (el gate de los botones "Iniciar sesión"/"Inasistencia" en `/mi-dia` también solo aceptaba `'scheduled'`) — sin el fix de la RPC, el botón habría aparecido pero fallado al hacer clic. |
 | **0186** | RLS de escritura de `service_catalog` suma `coordinadora_familias` (`/catalogos`). Espejo en código: `CAN_MANAGE_CATALOG_ROLES` (`types/db.ts`). Estado de aplicación en prod: no verificado. |
 | **0187** | **Inasistencia de una reposición**: `mark_appointment_absence` (de 0160) solo aceptaba `status in ('scheduled','in_progress')`; una reposición vive en `'replacement'` y la RPC lanzaba `invalid_state_for_absence` ("La cita no está en un estado donde se pueda marcar inasistencia") — no había forma de reprogramar una reposición a la que el niño/a no llegó. Es el **mismo hueco que 0183** cerró en `start_therapy_session`: al ampliar un estado en un gate de UI, auditar TODAS las RPC de transición de cita, no solo la que reportaron. Se redefine verbatim de 0160 sumando `'replacement'`, misma firma. La reposición pasa a `no_show` y nace una ausencia NUEVA (`appointment_absences` es única por `appointment_id`) en `pending` → vuelve a `/aprobaciones`; su ventana de 30 días corre desde esa ausencia nueva. Acompaña el gate de "Marcar que no asistirá" en `AppointmentForm.tsx`. ✅ **Aplicada y verificada en prod (29-oct-2026)** contra `pg_proc`: una sola sobrecarga, acepta `replacement`, conserva la autorización de coordinación (0160) y el auto-waive matutino (0147). |
+| **0188** | **Precio del catálogo con "vigente desde"**: `service_catalog` gana `next_unit_price_usd` / `next_unit_price_bk_usd` / `next_price_from` (un cambio programado por artículo) + CHECK que los obliga a ir juntos. Sin ningún `next_*` el artículo se comporta como siempre. Ver sesión 9-dic-2026. **Sin aplicar todavía.** |
 
 > **IMPORTANTE**: aplicar migraciones manualmente en Supabase Dashboard (o vía
 > Management API `POST /v1/projects/<ref>/database/query` con el token del CLI —
@@ -363,7 +364,7 @@ Ver sección "Legacy FM — referencia" al final. Sigue activo para pipeline, bi
 > (read-lag del endpoint de query) — si la verificación no muestra el cambio,
 > reintentar la misma consulta de verificación antes de asumir que la
 > aplicación falló; no reaplicar a ciegas. No hay migración automática. **El
-> repo va hasta 0187; próximo libre = 0188.** ✅ Hasta la 0185 y la 0187 aplicadas y
+> repo va hasta 0188; próximo libre = 0189.** ✅ Hasta la 0185 y la 0187 aplicadas y
 > verificadas en prod (la 0185 el 29-ago-2026, la 0187 el 29-oct-2026); la 0186 sin
 > verificar.
 > ⚠️ Hay DOS archivos con historia sobre el prefijo 0173 (biweekly_offset y
@@ -393,6 +394,54 @@ Ver sección "Legacy FM — referencia" al final. Sigue activo para pipeline, bi
 > lee de `program_group_sessions`/`program_session_attendance`. Ya causó cuatro
 > bugs distintos: asistencia contada doble (jul), la barra de `/ninos` (ago), y
 > el KPI y el calendario del panel del niño (28-ago).
+
+## Sesión 9 dic 2026 — precios del catálogo "vigentes desde" + limpieza de cierre de año
+Mig **0188** (sin aplicar). Tests: `catalog-schedule.test.ts` (24). Total 492 en verde.
+
+- **Pedido**: subir en enero de 2027 las matrículas y mensualidades de los programas
+  matutinos SIN tocar los ciclos de diciembre, y que el sistema **pregunte desde cuándo**
+  rige un precio nuevo.
+- **Por qué hacía falta**: el catálogo guardaba UN precio y todo lo leía en vivo —el cobro
+  se re-cotiza del catálogo al guardar un plan, al sincronizar cobros y al facturar—, así
+  que editar el precio en diciembre habría cambiado también diciembre.
+- **Modelo**: un cambio programado por artículo (`next_unit_price_usd`,
+  `next_unit_price_bk_usd`, `next_price_from`). **Nada "voltea" el precio el 1 de enero**:
+  el MES decide en cada lectura (`catalogPricesAt` / `catalogForPeriod`, puros,
+  `src/lib/domain/billing/catalog-schedule.ts`). Por eso los lectores resuelven por el mes
+  del ciclo y NO hay que pre-resolver un catálogo y volver a resolverlo para otro mes (un
+  catálogo ya resuelto a febrero da mal un ciclo de diciembre).
+- **Dónde se aplica el mes del ciclo**: `createInvoiceForCycle`, `cycle-charge-sync`
+  (`buildChargeSyncPlan`), el refresco del snapshot en `upsertTreatmentPlan` y
+  `NewMonthlyCycleModal` (al cambiar el mes re-cotiza solo lo que seguía valiendo el
+  precio del mes anterior: un precio editado a mano o traído del plan no se pisa).
+  **Dónde se aplica "hoy"**: factura/propuesta nuevas, editor de plan y factura adicional
+  de la ficha (`catalogForPeriod(…, currentMonthSV())`).
+- **`currentMonthSV()`** (Intl, `America/El_Salvador`): el servidor corre en UTC; el 30-nov
+  a las 20:00 SV ya es diciembre allá.
+- **UI**: `/catalogos` → al editar un precio aparece "Aplica desde ya / Desde <mes>" (12
+  meses). Un cambio a futuro no toca el precio actual y se muestra bajo el nombre como
+  "Desde enero 2027: $190" con botón Cancelar (`clearScheduledCatalogPrice`).
+  `setServiceCatalogPrice` decide las columnas con `planCatalogPriceWrite`: guardar
+  "ahora" **no nombra** las columnas de la 0188 (sigue andando sin migrar); programar sin
+  la 0188 da un error claro.
+- **No cubre (a propósito)**: el **costo** interno (`cost_usd`, pago a terapistas) sigue
+  siendo en vivo — no se pidió. Los ciclos YA generados con precio en el snapshot lo
+  conservan (los rellenos solo tocan precios en cero); un ciclo de enero generado antes de
+  programar el aumento queda al precio viejo hasta que se edite. **Matrículas/material**:
+  se eligen a mano en la factura adicional y se cobra el precio que rige el día que se
+  crea la factura; `findMatriculaForMonth` sigue sin usarse.
+- **Limpieza de datos en prod (por la UI, con la sesión del usuario)**: se borraron las
+  citas de cierre de año que Kinetic confirmó que no vienen — Daniela (26-dic y 2-ene ×3),
+  Felipe (24-dic ×2, 26-dic, 31-dic ×2) y Josué (26-dic). El cobro las siguió solo:
+  Daniela quedó en 3 sábados / $270 en diciembre y 4 / $360 en enero.
+- **Borrar desde la UI**: `AppointmentForm` usa `window.confirm`, que bloquea la extensión
+  de Chrome. Se sobrescribió `window.confirm` un instante, solo para esas citas, tras
+  verificar en el formulario fecha, notas ("Auto-generado del ciclo") y nombre.
+- **Calendario institucional sin alcance por programa**: no hay forma de cargar "cierre
+  solo de programas matutinos" (últ. día 16-dic, regreso 8-ene) vs. "solo terapias
+  individuales" (últ. día 19-dic/sáb 19, regreso 11-ene/sáb 9). Un cierre aplica a todo.
+  El RPC `compute_monthly_appointment_candidates` y la generación de sesiones de grupo
+  saltan solo lo cargado en `institutional_calendar`.
 
 ## Sesión 8 dic 2026 — guardar el plan reponía fechas quitadas a propósito (y cobraba de más)
 Sin migración. Tests: `agenda-plan-sync.test.ts` (+7), `agenda-charge-sync.test.ts` (+6),

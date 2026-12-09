@@ -4,6 +4,7 @@ import { TopNav } from '@/components/layout/TopNav'
 import { listServiceCatalog } from '@/app/actions/service-catalog'
 import { CatalogosClient } from '@/components/catalogos/CatalogosClient'
 import { CAN_MANAGE_CATALOG_ROLES } from '@/types/db'
+import { currentMonthSV } from '@/lib/domain/billing/catalog-schedule'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,6 +15,8 @@ export default async function CatalogosPage() {
 
   const res = await listServiceCatalog({ includeInactive: true })
   const items = res.ok ? res.data : []
+  // Mes actual en hora de El Salvador: de ahí salen las opciones de "desde cuándo".
+  const currentMonth = currentMonthSV()
 
   return (
     <div className="flex flex-col min-h-full">
@@ -35,7 +38,7 @@ export default async function CatalogosPage() {
           </div>
         )}
 
-        <CatalogosClient items={items} />
+        <CatalogosClient items={items} currentMonth={currentMonth} />
       </div>
     </div>
   )
