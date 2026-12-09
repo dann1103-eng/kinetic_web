@@ -394,6 +394,67 @@ Ver sección "Legacy FM — referencia" al final. Sigue activo para pipeline, bi
 > bugs distintos: asistencia contada doble (jul), la barra de `/ninos` (ago), y
 > el KPI y el calendario del panel del niño (28-ago).
 
+## Sesión 8 dic 2026 — guardar el plan reponía fechas quitadas a propósito (y cobraba de más)
+Sin migración. Tests: `agenda-plan-sync.test.ts` (+7), `agenda-charge-sync.test.ts` (+6),
+`intake-pipeline.test.ts` (+4). Total 467 en verde.
+
+- **Reporte**: el detalle de pago de diciembre de una niña (3 terapias los sábados)
+  pasó de **3 sábados / $270** a **4 sábados / $360**, con el pie "Monto registrado
+  $270 · Son $90 más de lo registrado". El 26-dic se había quitado a mano al generar
+  el ciclo (Navidad).
+- **Causa (verificada en prod)**: el 3-dic alguien editó el plan (cambio de
+  terapista). Eso cambia `scheduleSignature`, y `upsertTreatmentPlan` corría la
+  sincronización **completa** agenda↔plan, que repone *toda* fecha del patrón sin
+  cita — también las quitadas a propósito. En el mismo minuto se crearon 26-dic ×3
+  y 2-ene ×3. Además el mismo guardado re-cotizó el snapshot con la **cuota** del
+  plan (4) y regeneró la factura a $360, pero dejó `payment_amount_usd` en $270:
+  tres números distintos para el mismo mes. Mismo patrón en otros dos niños
+  (24, 26 y 31 de diciembre). Ya se había visto el 25-nov y no se arregló.
+- **Habilitante**: `institutional_calendar` no tiene ningún cierre cargado para
+  2026/2027, así que el RPC no salta Navidad ni Año Nuevo.
+
+### Fixes
+1. **Guardar el plan aplica solo SU diferencia** — `limitSyncToPlanChange(sync,
+   before, after)` (puro, `agenda-plan-sync.ts`). Crea solo en horarios
+   nuevos/cambiados (identidad = servicio|día|hora|frecuencia|offset), cancela solo
+   lo de terapias o horarios que se fueron, ajusta duración solo donde cambió. **Un
+   cambio de terapista no mueve ninguna fecha.** Un desfase previo NO se toca acá:
+   para eso está `/operacion/revisar-agenda` (o el aviso de la ficha), que sí es la
+   sincronización completa y pide un clic explícito.
+2. **El cobro sigue a la agenda también al guardar el plan.** Se eliminó el
+   re-cotizado propio de `upsertTreatmentPlan` (monto + ajuste + factura): ahora
+   refresca el snapshot y llama `syncCycleChargeToAgenda`, la misma regla que al
+   mover una cita. Las cantidades del snapshot se conservan del ciclo
+   (`withPriorSessionCounts`); la cuota del plan solo entra para una terapia nueva.
+   `syncCycleChargeToAgenda` ahora devuelve `{ adjustedPaidMonths }` para el aviso
+   del editor.
+3. **Cierra los tres "hallazgos de cobro pendientes" del 11-nov**:
+   - el arrastre de un mes pagado con rollover en modo descuento
+     (`paidCycleCarry` / `amountNetOfRollover`: se compara neto con neto);
+   - editar el plan de un mes pagado re-cotizaba con la cuota (ver 2);
+   - `buildChargeSyncPlan` ignoraba `extra_charges_json`: el monto ahora suma las
+     líneas libres. **Ojo**: `paid_expected_usd` (congelado al pagar) es SOLO
+     terapias neto de rollover, así que el arrastre se calcula sin las líneas
+     libres (`plan.extrasUsd`). `clearCycleAdjustment` también las conserva.
+4. **La agenda nombra a los niños de alta/retiro.** La lista de niños de `/agenda`
+   excluye las fases 5.x (para no ofrecerlos al agendar), y la cita de un niño
+   retirado salía "Niño/a" para gestión mientras la miss veía el nombre en Mi día
+   (resuelve por id). `page.tsx` trae aparte los niños con citas cargadas que no
+   están en la lista (`inactiveChildren`, en tandas de 100) solo para el nombre.
+5. **No se genera ciclo a un niño de alta o retirado** — `cycleBlockedByPhase`
+   (puro, `intake-pipeline.ts`), guard en `confirmMonthlyPaymentAndGenerate` y
+   `generateCycleAgenda` + aviso rojo y botón deshabilitado en
+   `NewMonthlyCycleModal`. Caso real: retirado el 9-nov y ciclo de diciembre
+   generado el 24-nov. La **pausa** sigue siendo solo aviso.
+
+### Datos que NO se tocaron (lista para revisar con coordinación)
+El código ya no repone fechas, pero lo que el bug creó sigue en la base: citas del
+24/26/31-dic y 2-ene en tres niños, un ciclo con monto ≠ factura, y un ciclo de
+diciembre de un niño retirado. **No correr `/operacion/sincronizar-cobros` de
+diciembre a ciegas**: para esos niños la agenda misma tiene las fechas repuestas,
+y emparejar cobraría los feriados. Primero borrar las citas sobrantes, después
+emparejar. Y **cargar el receso de fin de año en el calendario institucional**.
+
 ## Sesión 18 nov 2026 — el dashboard de admin se quedaba en "1000" (tope de PostgREST)
 Sin migración. Tests: `month-sessions.test.ts` (12) y `dashboard-widgets.test.ts` (4).
 
@@ -596,9 +657,9 @@ siguiente). Los niños en pausa o con alta/retiro no se revisan ni se re-agendan
   queda alguno huérfano. El mensaje de fallo ya no culpa a un "conflicto de
   horario del terapista" (desde la 0181 eso no bloquea): muestra el motivo real.
 
-### Hallazgos de cobro que NO se tocaron (quedan pendientes)
-Aparecieron al revisar el camino del cobro; son de plata y merecen su propia
-sesión con verificación contra producción.
+### Hallazgos de cobro que NO se tocaron — ✅ resueltos el 8-dic-2026
+Aparecieron al revisar el camino del cobro. Los tres se cerraron en la sesión del
+8-dic (ver arriba).
 - **`buildChargeSyncPlan` ignora `extra_charges_json`** (mig 0185): compara
   `payment_amount_usd` (con líneas libres) contra un monto recalculado sin ellas,
   así que cualquier cambio de agenda en un ciclo pendiente con cargos libres le

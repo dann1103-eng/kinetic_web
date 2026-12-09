@@ -19,9 +19,14 @@ import { applyDiscount, validateDiscount } from '@/lib/domain/discounts'
 import { therapyLineAmount, isMorningProgramService, planTherapistIds } from '@/lib/domain/billing/monthly-flat'
 import { withCatalogPrices, withPreservedPrices } from '@/lib/domain/billing/catalog-price'
 import { withPreservedOverrides } from '@/lib/domain/billing/manual-overrides'
-import { createInvoiceForCycle } from './kinetic-invoices'
+import { withPriorSessionCounts } from '@/lib/domain/billing/agenda-charge-sync'
 import { syncCycleChargeToAgenda } from './cycle-charge-sync'
-import { duplicateScheduleSlots, scheduleSignature } from '@/lib/domain/agenda-plan-sync'
+import {
+  duplicateScheduleSlots,
+  limitSyncToPlanChange,
+  scheduleSignature,
+  type PlanSide,
+} from '@/lib/domain/agenda-plan-sync'
 import { applyCycleAgendaSync, buildCycleAgendaSync } from '@/lib/domain/agenda-plan-sync-db'
 import { isChildClosed, isChildPaused } from '@/lib/domain/intake-pipeline'
 import { toZonedTime } from 'date-fns-tz'
@@ -260,9 +265,13 @@ export async function upsertTreatmentPlan(
     .maybeSingle()
 
   const beforeJson = (existing ?? {}) as Partial<TreatmentPlan>
+  const planBefore: PlanSide = {
+    therapies: (beforeJson.therapies_json ?? []) as TreatmentPlanTherapyEntry[],
+    schedule: (beforeJson.schedule_pattern_json ?? []) as TreatmentPlanScheduleSlot[],
+  }
   const beforeSignature = scheduleSignature(
-    (beforeJson.therapies_json ?? []) as TreatmentPlanTherapyEntry[],
-    (beforeJson.schedule_pattern_json ?? []) as TreatmentPlanScheduleSlot[],
+    planBefore.therapies as TreatmentPlanTherapyEntry[],
+    planBefore.schedule as TreatmentPlanScheduleSlot[],
   )
 
   // Ya no hay "terapista principal" en la UI. Mantenemos la columna por
@@ -338,8 +347,14 @@ export async function upsertTreatmentPlan(
   //       sincronización solo toca terapias (ver agenda-plan-sync-db.ts).
   //    3. Un niño en pausa o con alta/retiro no se re-agenda por editarle el plan.
   //
-  //    Solo se toca lo FUTURO; lo ya dado nunca. Ciclos pagados incluidos: si su
-  //    monto cambia, la diferencia va a billing_adjustment_usd (mes siguiente).
+  //    QUÉ NO SE TOCA (dic 2026): el guardado aplica solo SU diferencia
+  //    (`limitSyncToPlanChange`). Una fecha que falta en un horario que no
+  //    cambió no se repone: casi siempre se quitó a propósito al generar el
+  //    ciclo (vacaciones). Cambiar solo la terapista no mueve ninguna fecha.
+  //
+  //    Solo se toca lo FUTURO; lo ya dado nunca. El cobro sigue a la agenda
+  //    (`syncCycleChargeToAgenda`): pendiente → se ajusta el monto y la factura;
+  //    pagado → la diferencia va a billing_adjustment_usd (mes siguiente).
   let regen: PlanRegenSummary | undefined
   const afterSignature = scheduleSignature(therapiesValidated, scheduleValidated)
   const hasMorning = therapiesValidated.some(
@@ -365,7 +380,7 @@ export async function upsertTreatmentPlan(
       ? { data: [] }
       : await supabase
           .from('monthly_session_cycles')
-          .select('id, period_month, payment_status, paid_expected_usd, invoice_id, discount_kind, discount_value, rollover_mode, rollover_discount_usd, treatment_plan_snapshot')
+          .select('id, period_month, treatment_plan_snapshot')
           .eq('child_id', input.childId)
           .eq('status', 'generated')
           .gte('period_month', currentMonthStart)
@@ -384,13 +399,6 @@ export async function upsertTreatmentPlan(
     type CycleRow = {
       id: string
       period_month: string
-      payment_status: string
-      paid_expected_usd: number | null
-      invoice_id: string | null
-      discount_kind: DiscountKind
-      discount_value: number
-      rollover_mode: string
-      rollover_discount_usd: number | null
       treatment_plan_snapshot: Record<string, unknown> | null
     }
     for (const c of (cyclesRaw ?? []) as CycleRow[]) {
@@ -413,7 +421,21 @@ export async function upsertTreatmentPlan(
         failures.push({ month, error: built.error })
         continue
       }
-      const applied = await applyCycleAgendaSync(admin, built.sync, user.id)
+      // Solo lo que CAMBIÓ en este guardado. La sincronización completa repone
+      // toda fecha del patrón sin cita, incluidas las que se quitaron a propósito
+      // al generar el ciclo (vacaciones): cambiarle la terapista a una niña le
+      // volvió a agendar y cobrar el 26 de diciembre (dic 2026).
+      const applied = await applyCycleAgendaSync(
+        admin,
+        {
+          ...built.sync,
+          plan: limitSyncToPlanChange(built.sync.plan, planBefore, {
+            therapies: therapiesValidated,
+            schedule: scheduleValidated,
+          }),
+        },
+        user.id,
+      )
       cancelledAppointments += applied.cancelled
       createdAppointments += applied.created
       if (applied.error) {
@@ -424,96 +446,55 @@ export async function upsertTreatmentPlan(
       }
       regenerated += 1
 
-      if (hasMorning) {
-        // Plan con programa matutino. Hasta nov 2026 estos planes no pasaban por
-        // acá (ni agenda ni cobro), así que NO se les aplica el recálculo de
-        // abajo, que re-cotiza el mes con las cuotas del plan y los precios del
-        // catálogo: una mensualidad puede tener un precio acordado con la familia
-        // y no es este el lugar para tocarla. Se hace lo mismo que al mover una
-        // cita a mano: se refresca la copia del horario y el cobro sigue a la
-        // agenda con sus guardas de siempre (`syncCycleChargeToAgenda`).
-        await admin
-          .from('monthly_session_cycles')
-          .update({
-            treatment_plan_snapshot: {
-              ...(c.treatment_plan_snapshot ?? {}),
-              schedule_pattern_json: scheduleValidated,
-            },
-          })
-          .eq('id', c.id)
-        await syncCycleChargeToAgenda(input.childId, [String(c.period_month).slice(0, 10)])
-        continue
-      }
-
-      // Refrescar el snapshot con el plan nuevo (therapies + horario) para que la
-      // facturación y el detalle de pago lean lo actual (cierre de fuga de snapshot).
-      //
-      // OJO CON LOS PRECIOS: el plan NO los guarda (se eligen del catálogo al
-      // cobrar y viven en el snapshot). Copiar el plan tal cual encima borraba el
-      // precio del mes — pasó en prod: el detalle de pago quedó en "$0.00" por
-      // sesión.
+      // Copia del plan en el ciclo (horario y, salvo programa matutino, terapias),
+      // para que el detalle de pago y la factura lean lo actual.
       const priorTherapies =
         ((c.treatment_plan_snapshot ?? {}) as { therapies_json?: TreatmentPlanTherapyEntry[] })
           .therapies_json ?? []
-      // Orden a propósito: manda el CATÁLOGO. Todas las terapias son de 30 min y
-      // el catálogo cotiza por media hora, así que es la fuente de precios. El
-      // snapshot solo se usa de respaldo para un servicio que el catálogo no
-      // tenga cotizado. (Al revés, un plan que parte una sesión de 60 en dos de
-      // 30 se quedaba con el precio viejo de 60.)
-      // Y encima se preservan las cantidades que alguien fijó a mano en el mes:
-      // `therapiesValidated` trae las del PLAN, así que sin esto editar el plan
-      // borraba la corrección del cobro en silencio.
-      const pricedTherapies = withPreservedOverrides(
-        withPreservedPrices(
-          withCatalogPrices(therapiesValidated, catalogForPrices).therapies,
+      let snapshotTherapies = priorTherapies
+      if (!hasMorning) {
+        // Un plan con programa matutino conserva sus terapias del ciclo: una
+        // mensualidad puede tener un precio acordado con la familia.
+        //
+        // PRECIOS: el plan NO los guarda (se eligen del catálogo al cobrar).
+        // Manda el CATÁLOGO —todas las terapias son de 30 min y el catálogo
+        // cotiza por media hora— y el snapshot es respaldo para lo que el
+        // catálogo no cotice. Se preservan las marcas de "fijado a mano".
+        //
+        // CANTIDADES: cada terapia que ya estaba en el ciclo conserva lo que el
+        // ciclo cobraba; la cuota del plan solo entra para una terapia nueva. Lo
+        // que manda es la agenda, y el emparejado de abajo la sigue.
+        snapshotTherapies = withPriorSessionCounts(
+          withPreservedOverrides(
+            withPreservedPrices(
+              withCatalogPrices(therapiesValidated, catalogForPrices).therapies,
+              priorTherapies,
+            ),
+            priorTherapies,
+          ),
           priorTherapies,
-        ),
-        priorTherapies,
-      )
-
-      const mergedSnapshot = {
-        ...(c.treatment_plan_snapshot ?? {}),
-        therapies_json: pricedTherapies,
-        schedule_pattern_json: scheduleValidated,
+        )
       }
       await admin
         .from('monthly_session_cycles')
-        .update({ treatment_plan_snapshot: mergedSnapshot })
+        .update({
+          treatment_plan_snapshot: {
+            ...(c.treatment_plan_snapshot ?? {}),
+            therapies_json: snapshotTherapies,
+            schedule_pattern_json: scheduleValidated,
+          },
+        })
         .eq('id', c.id)
 
-      // Monto esperado del ciclo con el plan nuevo (subtotal − descuento del ciclo
-      // − descuento por rollover). Se calcula con los precios ya resueltos: con
-      // los del plan (en cero) daba 0, y en un ciclo PAGADO eso se convertía en un
-      // crédito por el total a favor de la familia.
-      const cycleSubtotal = recalcSubtotal(pricedTherapies)
-      let newExpected = cycleSubtotal
-      if (c.discount_kind === 'percent' && c.discount_value > 0) {
-        newExpected = cycleSubtotal * (1 - c.discount_value / 100)
-      } else if (c.discount_kind === 'fixed' && c.discount_value > 0) {
-        newExpected = Math.max(0, cycleSubtotal - c.discount_value)
-      }
-      if (c.rollover_mode === 'discount') {
-        newExpected = Math.max(0, newExpected - Number(c.rollover_discount_usd ?? 0))
-      }
-      newExpected = Math.round(newExpected * 100) / 100
-
-      if (c.payment_status === 'paid') {
-        // Ciclo PAGADO: no se toca la factura. La diferencia se arrastra al mes
-        // siguiente. Solo si tenemos la base congelada al pagar (paid_expected_usd).
-        if (c.paid_expected_usd != null) {
-          const adjustment = Math.round((newExpected - c.paid_expected_usd) * 100) / 100
-          await admin
-            .from('monthly_session_cycles')
-            .update({ billing_adjustment_usd: adjustment })
-            .eq('id', c.id)
-          if (adjustment !== 0) adjustedPaidMonths.push(month)
-        }
-      } else if (c.invoice_id) {
-        // Ciclo PENDIENTE con factura: regenerarla desde el snapshot al día.
-        await createInvoiceForCycle(c.id).catch((e) => {
-          console.error(`[upsertTreatmentPlan] re-factura ${c.period_month} falló:`, e)
-        })
-      }
+      // El cobro sigue a la agenda, con la misma regla que al mover una cita:
+      // pendiente → se ajusta el monto y se regenera la factura; pagado → la
+      // diferencia va a la mensualidad siguiente. Antes un ciclo pendiente se
+      // re-cotizaba con la cuota del plan, se le regeneraba la factura y su monto
+      // registrado quedaba viejo: tres números distintos para el mismo mes.
+      const charge = await syncCycleChargeToAgenda(input.childId, [
+        String(c.period_month).slice(0, 10),
+      ])
+      adjustedPaidMonths.push(...charge.adjustedPaidMonths)
     }
     if (regenerated > 0 || conflictMonths.length > 0) {
       regen = {

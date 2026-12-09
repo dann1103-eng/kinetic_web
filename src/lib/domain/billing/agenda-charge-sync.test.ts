@@ -2,8 +2,10 @@ import { describe, it, expect } from 'vitest'
 import {
   billableSessionCounts,
   needsChargeSync,
+  paidCycleCarry,
   periodMonthOfSV,
   therapiesSyncedToAgenda,
+  withPriorSessionCounts,
 } from './agenda-charge-sync'
 import { withSessionsOverride } from './manual-overrides'
 import type { TreatmentPlanTherapyEntry } from '@/types/db'
@@ -247,5 +249,45 @@ describe('therapiesSyncedToAgenda — cantidades fijadas a mano', () => {
     expect(res.therapies[0].unit_cost_usd).toBe(40)
     expect(res.therapies[0].sessions_per_month).toBe(3)
     expect(res.changed).toBe(true)
+  })
+})
+
+describe('withPriorSessionCounts — refrescar el plan sin re-cotizar el mes con la cuota', () => {
+  const t = (service: string, sessions: number, over: Partial<TreatmentPlanTherapyEntry> = {}) =>
+    ({ service, active: true, sessions_per_month: sessions, unit_cost_usd: 30, ...over }) as TreatmentPlanTherapyEntry
+
+  it('una terapia que ya estaba en el ciclo conserva la cantidad del ciclo, no la cuota del plan', () => {
+    // Caso real (dic 2026): el ciclo cobraba 3 sábados (el 26 se quitó por
+    // Navidad) y el plan dice 4. Guardar el plan la subía a 4.
+    const out = withPriorSessionCounts([t('sensorial', 4)], [t('sensorial', 3)])
+    expect(out[0].sessions_per_month).toBe(3)
+  })
+
+  it('una terapia nueva en el plan toma la cuota del plan', () => {
+    const out = withPriorSessionCounts([t('sensorial', 4), t('lenguaje', 4)], [t('sensorial', 3)])
+    expect(out.map((x) => x.sessions_per_month)).toEqual([3, 4])
+  })
+
+  it('lo demás de la entrada viene del plan (terapista, precio ya resuelto)', () => {
+    const out = withPriorSessionCounts(
+      [t('sensorial', 4, { therapist_id: 'nueva', unit_cost_usd: 20 })],
+      [t('sensorial', 3, { therapist_id: 'vieja', unit_cost_usd: 25 })],
+    )
+    expect(out[0]).toMatchObject({ therapist_id: 'nueva', unit_cost_usd: 20, sessions_per_month: 3 })
+  })
+})
+
+describe('paidCycleCarry — lo que viaja al mes siguiente cuando cambia un mes pagado', () => {
+  it('diferencia contra lo congelado al pagar', () => {
+    expect(paidCycleCarry({ newAmount: 300, paidExpected: 270, rolloverMode: 'none', rolloverDiscountUsd: 0 })).toBe(30)
+  })
+
+  it('con rollover en modo descuento no infla el arrastre (lo congelado ya lo descontó)', () => {
+    // Pagó 270 − 40 = 230. Nada cambió en la agenda: no hay nada que arrastrar.
+    expect(paidCycleCarry({ newAmount: 270, paidExpected: 230, rolloverMode: 'discount', rolloverDiscountUsd: 40 })).toBe(0)
+  })
+
+  it('el descuento por rollover nunca deja el mes en negativo', () => {
+    expect(paidCycleCarry({ newAmount: 20, paidExpected: 0, rolloverMode: 'discount', rolloverDiscountUsd: 40 })).toBe(0)
   })
 })

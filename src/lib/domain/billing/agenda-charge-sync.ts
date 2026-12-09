@@ -191,3 +191,58 @@ export function needsChargeSync(input: {
   if (input.therapiesChanged) return true
   return Math.abs(input.newAmount - input.currentAmount) >= 0.01
 }
+
+/**
+ * Al refrescar la copia del plan en un ciclo ya generado (guardar el plan),
+ * cada terapia que ya estaba en el ciclo conserva la cantidad que el ciclo
+ * cobraba; solo una terapia nueva toma la cuota del plan. Todo lo demás de la
+ * entrada (terapista, precio ya resuelto, modalidad) viene del plan.
+ *
+ * Después de esto el cobro se empareja con la agenda
+ * (`therapiesSyncedToAgenda`), que es la que manda. Copiar la cuota del plan
+ * re-cotizaba el mes: un ciclo de 3 sábados (el 26 se quitó por Navidad) pasaba
+ * a cobrar 4 en cuanto alguien guardaba el plan (dic 2026). Y si el emparejado
+ * no llega a correr, el ciclo queda con lo que ya cobraba en vez de un número
+ * que no coincide con su monto.
+ */
+export function withPriorSessionCounts(
+  therapies: TreatmentPlanTherapyEntry[],
+  prior: TreatmentPlanTherapyEntry[],
+): TreatmentPlanTherapyEntry[] {
+  const priorBy = new Map(prior.map((t) => [t.service, t]))
+  return therapies.map((t) => {
+    const before = priorBy.get(t.service)
+    if (!before || !Number.isFinite(Number(before.sessions_per_month))) return t
+    return { ...t, sessions_per_month: Number(before.sessions_per_month) }
+  })
+}
+
+/**
+ * Lo que se arrastra a la mensualidad siguiente cuando cambia el detalle de un
+ * mes YA PAGADO: el monto nuevo contra lo que se congeló al pagar
+ * (`paid_expected_usd`).
+ *
+ * `paid_expected_usd` se congela NETO del descuento por rollover
+ * (`markMonthlyCyclePaid`), mientras que el monto recalculado del ciclo no lo
+ * descuenta. Compararlos sin restarlo inflaba el arrastre justo por el monto
+ * del rollover: un cargo que la familia no debía.
+ */
+export function paidCycleCarry(input: {
+  newAmount: number
+  paidExpected: number
+  rolloverMode: string | null | undefined
+  rolloverDiscountUsd: number | null | undefined
+}): number {
+  const net = amountNetOfRollover(input.newAmount, input.rolloverMode, input.rolloverDiscountUsd)
+  return Math.round((net - input.paidExpected) * 100) / 100
+}
+
+/** El monto del ciclo menos el descuento por rollover, como se congela al pagar. */
+export function amountNetOfRollover(
+  amount: number,
+  rolloverMode: string | null | undefined,
+  rolloverDiscountUsd: number | null | undefined,
+): number {
+  if (rolloverMode !== 'discount') return amount
+  return Math.round(Math.max(0, amount - Number(rolloverDiscountUsd ?? 0)) * 100) / 100
+}

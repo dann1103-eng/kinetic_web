@@ -275,6 +275,28 @@ export function isChildClosed(currentPhaseCode: string | null | undefined): bool
 }
 
 /**
+ * Por qué NO se le puede generar un ciclo a este niño, o `null` si se puede.
+ *
+ * Un niño de alta o retirado no tiene mes que agendar ni que cobrar. Generar el
+ * ciclo no miraba la fase: a un niño retirado el 9-nov se le generó el 24-nov el
+ * ciclo de diciembre, con citas y cobro, y la agenda las mostraba como "Niño/a"
+ * porque solo nombra a los activos. Si el niño volvió, lo correcto es reabrir su
+ * fase primero (las coordinadoras pueden reabrir un retiro).
+ *
+ * La pausa NO bloquea, solo avisa: una pausa que termina a mitad de mes es un
+ * caso legítimo.
+ */
+export function cycleBlockedByPhase(currentPhaseCode: string | null | undefined): string | null {
+  if (currentPhaseCode === '5_2_retirado') {
+    return 'El niño/a está retirado: no se le genera ciclo. Si volvió, primero reabrí su fase en el pipeline y después generá el ciclo.'
+  }
+  if (currentPhaseCode === '5_1_alta_terapeutica') {
+    return 'El niño/a está de alta: no se le genera ciclo. Si volvió, dirección tiene que reabrir su fase en el pipeline antes de generar el ciclo.'
+  }
+  return null
+}
+
+/**
  * Última vez que el niño salió de una fase terminal (se reabrió un alta o un
  * retiro), o null si nunca pasó. Pasar de un cierre a otro no cuenta.
  */

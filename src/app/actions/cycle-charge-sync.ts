@@ -29,10 +29,13 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { getEffectiveUser } from '@/lib/auth/effective-user'
 import { expectedCycleAmount } from '@/lib/domain/billing/cycle-edit'
 import { isMonthlyFlatEntry } from '@/lib/domain/billing/monthly-flat'
+import { extraChargesTotal, normalizeExtraCharges } from '@/lib/domain/billing/extra-charges'
 import { catalogPriceFor } from '@/lib/domain/billing/catalog-price'
 import {
+  amountNetOfRollover,
   billableSessionCounts,
   needsChargeSync,
+  paidCycleCarry,
   therapiesSyncedToAgenda,
   type ChargeableAppt,
 } from '@/lib/domain/billing/agenda-charge-sync'
@@ -86,6 +89,22 @@ export interface ChargeSyncPlan {
   /** Terapias con la cantidad fijada a mano: el emparejado no las toca. */
   overriddenServices: string[]
   hasInvoice: boolean
+  /** Rollover del ciclo: lo congelado al pagar ya descontó el modo 'discount'. */
+  rolloverMode: string
+  rolloverDiscountUsd: number
+  /**
+   * Líneas libres del ciclo (mig 0185). Van dentro de `newAmount`, pero NO en lo
+   * congelado al pagar (`paid_expected_usd` son solo terapias), así que el
+   * arrastre de un mes pagado se calcula sin ellas.
+   */
+  extrasUsd: number
+}
+
+/** Qué hizo `applyChargeSyncPlan` con un ciclo. */
+interface ApplyChargeResult {
+  touched: boolean
+  /** Arrastre escrito a la mensualidad siguiente (solo ciclos pagados). */
+  carriedUsd: number
 }
 
 /**
@@ -143,9 +162,17 @@ async function buildChargeSyncPlan(
   )
 
   // Monto esperado con el mismo criterio que generar y editar el ciclo:
-  // subtotal − descuento. (El rollover en modo 'discount' se aplica en la
-  // factura, no acá — ver createInvoiceForCycle.)
-  const newAmount = expectedCycleAmount(
+  // subtotal − descuento + líneas libres (van fuera del descuento). (El
+  // rollover en modo 'discount' se aplica en la factura, no acá — ver
+  // createInvoiceForCycle.)
+  //
+  // Las líneas libres faltaban: cualquier cambio de agenda en un ciclo
+  // pendiente con cargos libres le bajaba el monto registrado, y desde dic 2026
+  // también pasa por acá guardar el plan.
+  const extrasUsd = extraChargesTotal(
+    normalizeExtraCharges((cycle as { extra_charges_json?: unknown }).extra_charges_json),
+  )
+  const therapyAmount = expectedCycleAmount(
     synced.therapies.map((t) => ({
       service: t.service,
       sessions_per_month: Number(t.sessions_per_month ?? 0),
@@ -157,6 +184,7 @@ async function buildChargeSyncPlan(
       value: Number(cycle.discount_value ?? 0),
     },
   )
+  const newAmount = Math.round((therapyAmount + extrasUsd) * 100) / 100
 
   // GUARD: nunca dejar un ciclo en cero si hoy cobra algo. Pasó en prod — los
   // snapshots sin precio recalculaban a $0 y el monto real se perdía. Si el
@@ -200,6 +228,9 @@ async function buildChargeSyncPlan(
     backfilledPrices: synced.backfilledPrices,
     overriddenServices: synced.overriddenServices,
     hasInvoice: cycle.invoice_id != null,
+    rolloverMode: cycle.rollover_mode ?? 'none',
+    rolloverDiscountUsd: Number(cycle.rollover_discount_usd ?? 0),
+    extrasUsd,
   }
 }
 
@@ -216,12 +247,12 @@ async function buildChargeSyncPlan(
  */
 export type PaidCycleMode = 'carry' | 'already_correct'
 
-/** Escribe un plan ya calculado. Devuelve true si tocó el ciclo. */
+/** Escribe un plan ya calculado. */
 async function applyChargeSyncPlan(
   admin: AdminClient,
   plan: ChargeSyncPlan,
   paidMode: PaidCycleMode = 'carry',
-): Promise<boolean> {
+): Promise<ApplyChargeResult> {
   const newSnapshot = { ...plan.snapshot, therapies_json: plan.therapies }
 
   if (plan.paymentStatus === 'paid') {
@@ -234,11 +265,16 @@ async function applyChargeSyncPlan(
         .update({
           treatment_plan_snapshot: newSnapshot,
           payment_amount_usd: plan.newAmount,
-          paid_expected_usd: plan.newAmount,
+          // Se congela como al marcar pagado: solo terapias, neto del rollover.
+          paid_expected_usd: amountNetOfRollover(
+            plan.newAmount - plan.extrasUsd,
+            plan.rolloverMode,
+            plan.rolloverDiscountUsd,
+          ),
           billing_adjustment_usd: 0,
         })
         .eq('id', plan.cycleId)
-      return true
+      return { touched: true, carriedUsd: 0 }
     }
 
     // Ya pagado: no se re-cobra el mes. La diferencia contra lo que se congeló
@@ -249,13 +285,19 @@ async function applyChargeSyncPlan(
       .eq('id', plan.cycleId)
       .maybeSingle()
     const paidExpected = (row as { paid_expected_usd: number | null } | null)?.paid_expected_usd
-    if (paidExpected == null) return false
-    const adjustment = Math.round((plan.newAmount - Number(paidExpected)) * 100) / 100
+    if (paidExpected == null) return { touched: false, carriedUsd: 0 }
+    const adjustment = paidCycleCarry({
+      // Lo congelado al pagar son solo terapias: se compara igual con igual.
+      newAmount: plan.newAmount - plan.extrasUsd,
+      paidExpected: Number(paidExpected),
+      rolloverMode: plan.rolloverMode,
+      rolloverDiscountUsd: plan.rolloverDiscountUsd,
+    })
     await admin
       .from('monthly_session_cycles')
       .update({ treatment_plan_snapshot: newSnapshot, billing_adjustment_usd: adjustment })
       .eq('id', plan.cycleId)
-    return true
+    return { touched: true, carriedUsd: adjustment }
   }
 
   const { error } = await admin
@@ -265,7 +307,7 @@ async function applyChargeSyncPlan(
     .eq('payment_status', 'pending')
   if (error) {
     console.error(`[cycle-charge-sync] ${plan.cycleId}:`, error.message)
-    return false
+    return { touched: false, carriedUsd: 0 }
   }
 
   // Si ya había factura emitida, regenerarla con el detalle al día.
@@ -274,7 +316,7 @@ async function applyChargeSyncPlan(
       console.error(`[cycle-charge-sync] re-factura ${plan.cycleId} falló:`, e)
     })
   }
-  return true
+  return { touched: true, carriedUsd: 0 }
 }
 
 /**
@@ -285,13 +327,16 @@ async function applyChargeSyncPlan(
  *
  * @param childId       niño dueño de las citas
  * @param periodMonths  meses tocados ('YYYY-MM-01'); se deduplican
+ * @returns los meses YA PAGADOS ('YYYY-MM') a los que se les dejó un arrastre
+ *          distinto de cero para la mensualidad siguiente
  */
 export async function syncCycleChargeToAgenda(
   childId: string,
   periodMonths: string[],
-): Promise<void> {
+): Promise<{ adjustedPaidMonths: string[] }> {
+  const adjustedPaidMonths: string[] = []
   const months = [...new Set(periodMonths.filter(Boolean))]
-  if (months.length === 0) return
+  if (months.length === 0) return { adjustedPaidMonths }
 
   try {
     const admin = createAdminClient()
@@ -313,11 +358,15 @@ export async function syncCycleChargeToAgenda(
           `[cycle-charge-sync] ${childId} ${periodMonth}: sin precio de catálogo para ${plan.unpricedServices.join(', ')} — quedan agendadas sin cobrar.`,
         )
       }
-      await applyChargeSyncPlan(admin, plan)
+      const res = await applyChargeSyncPlan(admin, plan)
+      if (res.touched && Math.abs(res.carriedUsd) >= 0.01) {
+        adjustedPaidMonths.push(periodMonth.slice(0, 7))
+      }
     }
   } catch (e) {
     console.error('[cycle-charge-sync] falló:', e)
   }
+  return { adjustedPaidMonths }
 }
 
 // ── Revisión por MES ────────────────────────────────────────────────────────
@@ -444,8 +493,8 @@ export async function applyMonthChargeSync(
     let skipped = 0
     for (const plan of plans) {
       if (wanted && !wanted.has(plan.cycleId)) continue
-      const ok = await applyChargeSyncPlan(admin, plan, wanted?.get(plan.cycleId) ?? 'carry')
-      if (ok) applied++
+      const res = await applyChargeSyncPlan(admin, plan, wanted?.get(plan.cycleId) ?? 'carry')
+      if (res.touched) applied++
       else skipped++
     }
     return { ok: true, applied, skipped }
@@ -556,12 +605,21 @@ export async function clearCycleAdjustment(
     if (!raw) return { ok: false, error: 'Ciclo no encontrado.' }
     const cycle = raw as MonthlySessionCycle
     const amount = snapshotAmount(cycle)
+    const extras = extraChargesTotal(
+      normalizeExtraCharges((cycle as { extra_charges_json?: unknown }).extra_charges_json),
+    )
 
     const { error } = await admin
       .from('monthly_session_cycles')
       .update({
-        payment_amount_usd: amount,
-        paid_expected_usd: amount,
+        // El monto del ciclo lleva las líneas libres; lo congelado al pagar no.
+        payment_amount_usd: Math.round((amount + extras) * 100) / 100,
+        // Neto del rollover, igual que al marcar pagado.
+        paid_expected_usd: amountNetOfRollover(
+          amount,
+          cycle.rollover_mode,
+          cycle.rollover_discount_usd,
+        ),
         billing_adjustment_usd: 0,
       })
       .eq('id', cycleId)

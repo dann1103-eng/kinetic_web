@@ -476,3 +476,103 @@ export function classifyDrift(plan: AgendaSyncPlan): DriftKind {
 export function hasDrift(plan: AgendaSyncPlan): boolean {
   return plan.toCancel.length > 0 || plan.toCreate.length > 0 || plan.toResize.length > 0
 }
+
+// ── Guardar el plan: aplicar solo lo que cambió ────────────────────────────
+
+/** Un lado (antes o después) de una edición del plan. */
+export interface PlanSide {
+  therapies: TherapyLike[] | null | undefined
+  schedule: TreatmentPlanScheduleSlot[] | null | undefined
+}
+
+const SV_OFFSET_MS = 6 * 3600 * 1000 // SV = UTC−6, sin horario de verano
+const DOW_BY_INDEX = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const
+
+/** Terapia + día + hora local de un horario semanal: dónde cae. */
+const placeOfSlot = (s: Pick<TreatmentPlanScheduleSlot, 'service' | 'day_of_week' | 'time_local'>) =>
+  `${s.service}|${s.day_of_week}|${String(s.time_local).slice(0, 5)}`
+
+/** Lo mismo, para un instante concreto (una cita o una fecha del patrón). */
+function placeOfInstant(service: string, iso: string): string {
+  const d = new Date(new Date(iso).getTime() - SV_OFFSET_MS)
+  const hh = String(d.getUTCHours()).padStart(2, '0')
+  const mm = String(d.getUTCMinutes()).padStart(2, '0')
+  return `${service}|${DOW_BY_INDEX[d.getUTCDay()]}|${hh}:${mm}`
+}
+
+/** Identidad de un horario sin la duración: dónde cae y en qué semanas. */
+function slotIdentity(s: TreatmentPlanScheduleSlot): string {
+  const freq = s.frequency ?? 'weekly'
+  const offset = freq === 'biweekly' ? (s.biweekly_offset ?? 0) : 0
+  return `${placeOfSlot(s)}|${freq}|${offset}`
+}
+
+/** Horarios que el plan agenda por cita (los de terapias activas por sesión). */
+function agendaSlots(side: PlanSide): TreatmentPlanScheduleSlot[] {
+  const services = scheduledServices(side.therapies)
+  return (side.schedule ?? []).filter((s) => services.has(s.service))
+}
+
+/**
+ * Recorta una sincronización agenda↔plan a lo que CAMBIÓ en el plan al
+ * guardarlo. Es la regla de "guardar el plan": el guardado aplica su propia
+ * diferencia, no reconcilia toda la agenda contra el plan.
+ *
+ * Por qué hace falta (dic 2026): la sincronización completa repone TODA fecha
+ * del patrón que no tenga cita, y no puede distinguir una cita que falta por
+ * error de una que se quitó a propósito al generar el ciclo (− / ✕). Con el
+ * calendario institucional vacío, cambiarle la terapista a una niña de sábados
+ * le volvió a agendar —y a cobrar— el sábado 26 de diciembre y el 2 de enero,
+ * que se habían quitado por vacaciones.
+ *
+ *  - **Crea** solo fechas de horarios nuevos: un horario que no existía antes,
+ *    que cambió de día, hora, frecuencia o semana, o de una terapia que se
+ *    agregó o se reactivó.
+ *  - **Cancela** solo citas de un horario que ya no está (se quitó, se movió o
+ *    cambió de semana) o de una terapia que salió del plan.
+ *  - **Corrige la duración** solo de los horarios cuya duración cambió.
+ *
+ * Lo que ya estaba desfasado antes de este guardado queda como estaba: eso lo
+ * revisa una persona en "Agenda vs plan", donde se ve antes de aplicarlo.
+ */
+export function limitSyncToPlanChange<T extends PatternSlot>(
+  sync: AgendaSyncPlan<T>,
+  before: PlanSide,
+  after: PlanSide,
+): AgendaSyncPlan<T> {
+  const beforeServices = scheduledServices(before.therapies)
+  const afterServices = scheduledServices(after.therapies)
+  const beforeSlots = agendaSlots(before)
+  const afterSlots = agendaSlots(after)
+
+  const beforeIds = new Map(beforeSlots.map((s) => [slotIdentity(s), s]))
+  const afterIds = new Set(afterSlots.map(slotIdentity))
+
+  const newPlaces = new Set<string>()
+  const resizedPlaces = new Set<string>()
+  for (const s of afterSlots) {
+    const prev = beforeIds.get(slotIdentity(s))
+    if (!prev) newPlaces.add(placeOfSlot(s))
+    else if (Number(prev.duration_minutes) !== Number(s.duration_minutes)) {
+      resizedPlaces.add(placeOfSlot(s))
+    }
+  }
+  const gonePlaces = new Set(
+    beforeSlots.filter((s) => !afterIds.has(slotIdentity(s))).map(placeOfSlot),
+  )
+
+  const toCreate = sync.toCreate.filter((c) =>
+    newPlaces.has(placeOfInstant(c.service, c.starts_at)),
+  )
+  const toCancel = sync.toCancel.filter(({ appt }) => {
+    const service = appt.service_type as string
+    if (beforeServices.has(service) && !afterServices.has(service)) return true
+    return gonePlaces.has(placeOfInstant(service, appt.starts_at))
+  })
+  const toResize = sync.toResize.filter(({ appt }) => {
+    const place = placeOfInstant(appt.service_type as string, appt.starts_at)
+    return resizedPlaces.has(place) || newPlaces.has(place)
+  })
+
+  return { ...sync, toCreate, toCancel, toResize }
+}

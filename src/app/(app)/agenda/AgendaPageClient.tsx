@@ -44,6 +44,11 @@ interface AgendaPageClientProps {
   initialAppointments: Appointment[]
   groupSessions: GroupSessionForClient[]
   childrenList: ChildLite[]
+  /**
+   * Niños con citas cargadas que NO están en `childrenList` (alta o retiro con
+   * citas que quedaron). Solo para mostrar su nombre; no se ofrecen al agendar.
+   */
+  inactiveChildren?: ChildLite[]
   therapists: TherapistLite[]
   /** Todo el staff — para asignar eventos particulares a cualquiera del equipo. */
   assignableStaff: TherapistLite[]
@@ -98,12 +103,15 @@ const ABSENCE_ROLES = new Set([
   'coordinadora_familias',
 ])
 
+const EMPTY_CHILDREN: ChildLite[] = []
+
 export function AgendaPageClient({
   currentUserRole,
   currentUserId,
   initialAppointments,
   groupSessions,
   childrenList: childrenProp,
+  inactiveChildren = EMPTY_CHILDREN,
   therapists,
   assignableStaff,
   closures,
@@ -167,6 +175,24 @@ export function AgendaPageClient({
     appointment?: Appointment
   }>({})
 
+  // Nombre de cada niño con cita cargada, activo o no. La lista de activos
+  // excluye alta y retiro, así que la cita de un niño retirado que quedó en la
+  // agenda salía como "Niño/a" para gestión mientras la terapista veía el nombre
+  // en Mi día (dic 2026).
+  const childById = useMemo(
+    () => new Map([...inactiveChildren, ...childrenProp].map((c) => [c.id, c])),
+    [childrenProp, inactiveChildren],
+  )
+  // Al abrir una cita de un niño que no está en la lista de activos, se suma al
+  // selector para que la ficha muestre a quién es (el selector está bloqueado al
+  // editar, así que no permite agendarle nada nuevo).
+  const formChildren = useMemo(() => {
+    const id = modalInitial.appointment?.child_id
+    if (!id || childrenProp.some((c) => c.id === id)) return childrenProp
+    const extra = childById.get(id)
+    return extra ? [...childrenProp, extra] : childrenProp
+  }, [modalInitial.appointment?.child_id, childrenProp, childById])
+
   // Popover de sesión de grupo (read-only) + lista del día (lazy).
   const [groupPopover, setGroupPopover] = useState<GroupSessionForClient | null>(null)
   const [groupRoster, setGroupRoster] = useState<RosterEntry[] | null>(null)
@@ -206,7 +232,7 @@ export function AgendaPageClient({
       const ov = moveOverrides[a.id]
       const startIso = ov?.starts_at ?? a.starts_at
       const endIso = ov?.ends_at ?? a.ends_at
-      const child = childrenProp.find((c) => c.id === a.child_id)
+      const child = a.child_id ? childById.get(a.child_id) : undefined
       const therapist = therapists.find((t) => t.id === a.therapist_id)
       // Eventos de persona libre (evaluación, entrevistas, reuniones, etc.) no
       // tienen niño registrado: se muestra el nombre libre (external_child_name).
@@ -276,7 +302,7 @@ export function AgendaPageClient({
       : []
 
     return [...apptBlocks, ...groupBlocks]
-  }, [initialAppointments, groupSessions, filterTherapistId, filterEventTypes, filterServiceTypes, filterVirtualOnly, childrenProp, therapists, moveOverrides])
+  }, [initialAppointments, groupSessions, filterTherapistId, filterEventTypes, filterServiceTypes, filterVirtualOnly, childById, therapists, moveOverrides])
 
   // Exportar PDF de las citas actualmente visibles (respeta filtros).
   const handleExportPdf = useCallback(() => {
@@ -694,7 +720,7 @@ export function AgendaPageClient({
           onClose={() => setModalOpen(false)}
           initialStartsAt={modalInitial.starts_at}
           existingAppointment={modalInitial.appointment}
-          childrenList={childrenProp}
+          childrenList={formChildren}
           therapists={therapists}
           assignableStaff={assignableStaff}
           closures={closures}

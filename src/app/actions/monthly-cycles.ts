@@ -44,6 +44,7 @@ import {
   syncGroupMembershipsToCurrentMonth,
 } from '@/lib/domain/group-membership-sync'
 import { stripUnplannedServices } from '@/lib/domain/agenda-plan-sync'
+import { cycleBlockedByPhase } from '@/lib/domain/intake-pipeline'
 import { fromZonedTime } from 'date-fns-tz'
 
 /** Cita matutina final a crear (la previsualización del modal o recomputada). */
@@ -522,6 +523,22 @@ export interface ConfirmMonthlyPaymentInput {
   morningAppointments?: MorningAppointmentInput[] | null
 }
 
+/**
+ * Por qué no se le puede generar un ciclo a este niño (alta o retiro), o null.
+ * Lee la fase con el admin client: la decisión no debe depender de la RLS de
+ * quien genera.
+ */
+async function cycleBlockedForChild(childId: string): Promise<string | null> {
+  const { data } = await createAdminClient()
+    .from('children')
+    .select('current_phase_code')
+    .eq('id', childId)
+    .maybeSingle()
+  return cycleBlockedByPhase(
+    (data as { current_phase_code?: string | null } | null)?.current_phase_code,
+  )
+}
+
 export async function confirmMonthlyPaymentAndGenerate(
   input: ConfirmMonthlyPaymentInput,
 ): Promise<{ ok: true; cycle: MonthlySessionCycle } | { ok: false; error: string }> {
@@ -544,6 +561,10 @@ export async function confirmMonthlyPaymentAndGenerate(
   const discountValue = Number(input.discountValue ?? 0)
   const discountError = validateDiscount({ kind: discountKind, value: discountValue })
   if (discountError) return { ok: false, error: discountError }
+
+  // A un niño de alta o retirado no se le agenda ni se le cobra un mes.
+  const blocked = await cycleBlockedForChild(input.childId)
+  if (blocked) return { ok: false, error: blocked }
 
   // El RPC reescribe los días del niño en el grupo con los de este ciclo, sea del
   // mes que sea. Se guardan antes para devolverlos si el ciclo es de un mes futuro.
@@ -755,6 +776,10 @@ export async function generateCycleAgenda(
   const discountValue = Number(input.discountValue ?? 0)
   const discountError = validateDiscount({ kind: discountKind, value: discountValue })
   if (discountError) return { ok: false, error: discountError }
+
+  // A un niño de alta o retirado no se le agenda ni se le cobra un mes.
+  const blocked = await cycleBlockedForChild(input.childId)
+  if (blocked) return { ok: false, error: blocked }
 
   // Igual que en el flujo combinado: el RPC pisa los días del niño en el grupo.
   const membershipDaysBefore = input.programGroupId

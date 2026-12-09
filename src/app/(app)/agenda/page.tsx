@@ -59,6 +59,28 @@ export default async function AgendaPage() {
     .not('current_phase_code', 'in', '(5_1_alta_terapeutica,5_2_retirado)')
     .order('full_name')
 
+  // Niños con citas en la grilla que no están en esa lista (alta o retiro con
+  // citas que quedaron): se traen solo para mostrar su nombre. Sin esto su cita
+  // salía como "Niño/a" (dic 2026). No entran al selector de agendar.
+  type ChildLiteRow = Pick<Child, 'id' | 'code' | 'full_name' | 'family_id' | 'current_phase_code'>
+  const activeChildIds = new Set(((children ?? []) as ChildLiteRow[]).map((c) => c.id))
+  const inactiveChildIds = [
+    ...new Set(
+      ((appointments ?? []) as Appointment[])
+        .map((a) => a.child_id)
+        .filter((id): id is string => !!id && !activeChildIds.has(id)),
+    ),
+  ]
+  const inactiveChildren: ChildLiteRow[] = []
+  // En tandas: una lista larga de ids en `.in()` revienta el largo de la URL.
+  for (let i = 0; i < inactiveChildIds.length; i += 100) {
+    const { data } = await supabase
+      .from('children')
+      .select('id, code, full_name, family_id, current_phase_code')
+      .in('id', inactiveChildIds.slice(i, i + 100))
+    inactiveChildren.push(...((data ?? []) as ChildLiteRow[]))
+  }
+
   // Terapistas para filtros y autocomplete. Incluye todos los roles que pueden dar
   // terapia (la dueña suele ser admin; las coordinadoras también atienden) UNIDO con
   // cualquier usuario que realmente aparezca como therapist_id en las citas cargadas,
@@ -186,6 +208,7 @@ export default async function AgendaPage() {
           initialAppointments={(appointments ?? []) as Appointment[]}
           groupSessions={groupSessions}
           childrenList={(children ?? []) as Pick<Child, 'id' | 'code' | 'full_name' | 'family_id' | 'current_phase_code'>[]}
+          inactiveChildren={inactiveChildren}
           therapists={therapists ?? []}
           assignableStaff={assignableStaffRaw ?? []}
           closures={(closures ?? []) as InstitutionalClosure[]}

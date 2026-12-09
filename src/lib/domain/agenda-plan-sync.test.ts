@@ -4,6 +4,7 @@ import {
   duplicatePatternSlots,
   duplicateScheduleSlots,
   fullMonthPattern,
+  limitSyncToPlanChange,
   orphanSlotServices,
   planAgendaSync,
   scheduledServices,
@@ -559,6 +560,200 @@ describe('sessionDeltaByService — cuántas sesiones cambia la sincronización'
       { service: 'conductual', delta: 1 },
       { service: 'lenguaje', delta: -3 },
       { service: 'sensorial', delta: 1 },
+    ])
+  })
+})
+
+describe('limitSyncToPlanChange — guardar el plan aplica solo lo que cambió', () => {
+  // Diciembre 2026: sábados 5, 12, 19 y 26. El 26 se quitó a mano al generar
+  // (Navidad) y el calendario institucional estaba vacío (caso real, dic 2026).
+  const DEC_NOW = '2026-12-03T21:51:00.000Z' // jueves 3-dic, 3:51 p. m. SV
+  const satSlots = [
+    slot('conductual', 'sat', '08:30'),
+    slot('funciones_ejecutivas', 'sat', '09:00'),
+    slot('sensorial', 'sat', '09:30'),
+  ]
+  const satTherapies = [therapy('conductual'), therapy('funciones_ejecutivas'), therapy('sensorial')]
+  const decPattern = (services: [string, string][]) =>
+    ['2026-12-05', '2026-12-12', '2026-12-19', '2026-12-26'].flatMap((d) =>
+      services.map(([s, t]) => pat(s, d, t)),
+    )
+  const satServices: [string, string][] = [
+    ['conductual', '08:30'],
+    ['funciones_ejecutivas', '09:00'],
+    ['sensorial', '09:30'],
+  ]
+  // La agenda que dejó el ciclo: 5, 12 y 19 (el 3-dic todos son futuros).
+  const agendaSinEl26 = ['2026-12-05', '2026-12-12', '2026-12-19'].flatMap((d) =>
+    satServices.map(([s, t]) => appt(s, d, t, { notes: 'Auto-generado del ciclo 2026-12' })),
+  )
+
+  const sync = (therapies: TreatmentPlanTherapyEntry[], schedule: TreatmentPlanScheduleSlot[]) =>
+    planAgendaSync(decPattern(schedule.map((s) => [s.service, s.time_local])), agendaSinEl26, {
+      nowISO: DEC_NOW,
+      scheduledServices: scheduledServices(therapies),
+    })
+
+  it('cambiar solo la terapista no repone la fecha quitada a mano', () => {
+    const after = satTherapies.map((t) =>
+      t.service === 'sensorial' ? { ...t, therapist_id: 'terapista-zelaya' } : t,
+    )
+    const full = sync(after, satSlots)
+    // Sin el límite, la sincronización completa SÍ repone el 26 (el bug).
+    expect(full.toCreate).toHaveLength(3)
+
+    const limited = limitSyncToPlanChange(
+      full,
+      { therapies: satTherapies, schedule: satSlots },
+      { therapies: after, schedule: satSlots },
+    )
+    expect(limited.toCreate).toEqual([])
+    expect(limited.toCancel).toEqual([])
+    expect(limited.toResize).toEqual([])
+  })
+
+  it('un horario nuevo sí agenda sus fechas; los que no cambiaron no reponen nada', () => {
+    const after = [...satSlots, slot('lenguaje', 'sat', '10:00')]
+    const therapiesAfter = [...satTherapies, therapy('lenguaje')]
+    const full = planAgendaSync(
+      decPattern([...satServices, ['lenguaje', '10:00']]),
+      agendaSinEl26,
+      { nowISO: DEC_NOW, scheduledServices: scheduledServices(therapiesAfter) },
+    )
+    const limited = limitSyncToPlanChange(
+      full,
+      { therapies: satTherapies, schedule: satSlots },
+      { therapies: therapiesAfter, schedule: after },
+    )
+    expect(limited.toCreate.map((c) => `${c.service} ${c.starts_at.slice(0, 10)}`)).toEqual([
+      'lenguaje 2026-12-05',
+      'lenguaje 2026-12-12',
+      'lenguaje 2026-12-19',
+      'lenguaje 2026-12-26',
+    ])
+  })
+
+  it('mover una terapia de hora cancela las citas viejas y agenda las nuevas', () => {
+    const after = satSlots.map((s) =>
+      s.service === 'sensorial' ? { ...s, time_local: '10:00' } : s,
+    )
+    const full = planAgendaSync(
+      decPattern([
+        ['conductual', '08:30'],
+        ['funciones_ejecutivas', '09:00'],
+        ['sensorial', '10:00'],
+      ]),
+      agendaSinEl26,
+      { nowISO: DEC_NOW, scheduledServices: scheduledServices(satTherapies) },
+    )
+    const limited = limitSyncToPlanChange(
+      full,
+      { therapies: satTherapies, schedule: satSlots },
+      { therapies: satTherapies, schedule: after },
+    )
+    expect(limited.toCancel.map((c) => c.appt.starts_at)).toEqual([
+      sv('2026-12-05', '09:30'),
+      sv('2026-12-12', '09:30'),
+      sv('2026-12-19', '09:30'),
+    ])
+    // El horario es nuevo, así que agenda todas sus fechas (el 26 incluido: solo
+    // el calendario institucional sabe que es asueto).
+    expect(limited.toCreate.map((c) => c.starts_at)).toEqual([
+      sv('2026-12-05', '10:00'),
+      sv('2026-12-12', '10:00'),
+      sv('2026-12-19', '10:00'),
+      sv('2026-12-26', '10:00'),
+    ])
+  })
+
+  it('quitar una terapia del plan cancela sus citas futuras', () => {
+    const therapiesAfter = satTherapies.filter((t) => t.service !== 'sensorial')
+    const scheduleAfter = satSlots.filter((s) => s.service !== 'sensorial')
+    const full = sync(therapiesAfter, scheduleAfter)
+    const limited = limitSyncToPlanChange(
+      full,
+      { therapies: satTherapies, schedule: satSlots },
+      { therapies: therapiesAfter, schedule: scheduleAfter },
+    )
+    expect(limited.toCancel.map((c) => `${c.appt.service_type} ${c.reason}`)).toEqual([
+      'sensorial not_in_plan',
+      'sensorial not_in_plan',
+      'sensorial not_in_plan',
+    ])
+    expect(limited.toCreate).toEqual([])
+  })
+
+  it('no toca un desfase que ya existía en un horario que no cambió', () => {
+    // Una cita automática en un viernes que el plan nunca tuvo (desfase previo):
+    // es trabajo de "Agenda vs plan", no de este guardado.
+    const vieja = appt('conductual', '2026-12-18', '08:30', {
+      notes: 'Auto-generado del ciclo 2026-12',
+    })
+    const after = satTherapies.map((t) =>
+      t.service === 'conductual' ? { ...t, therapist_id: 'terapista-escobar' } : t,
+    )
+    const full = planAgendaSync(decPattern(satServices), [...agendaSinEl26, vieja], {
+      nowISO: DEC_NOW,
+      scheduledServices: scheduledServices(after),
+    })
+    expect(full.toCancel.map((c) => c.appt.id)).toEqual([vieja.id])
+    const limited = limitSyncToPlanChange(
+      full,
+      { therapies: satTherapies, schedule: satSlots },
+      { therapies: after, schedule: satSlots },
+    )
+    expect(limited.toCancel).toEqual([])
+  })
+
+  it('cambiar la duración corrige la duración de las citas de ese horario', () => {
+    const after = satSlots.map((s) =>
+      s.service === 'conductual' ? { ...s, duration_minutes: 60 } : s,
+    )
+    const longPattern = decPattern(satServices).map((p) =>
+      p.service === 'conductual'
+        ? {
+            ...p,
+            duration_minutes: 60,
+            ends_at: new Date(new Date(p.starts_at).getTime() + 60 * 60_000).toISOString(),
+          }
+        : p,
+    )
+    const full = planAgendaSync(longPattern, agendaSinEl26, {
+      nowISO: DEC_NOW,
+      scheduledServices: scheduledServices(satTherapies),
+    })
+    const limited = limitSyncToPlanChange(
+      full,
+      { therapies: satTherapies, schedule: satSlots },
+      { therapies: satTherapies, schedule: after },
+    )
+    expect(limited.toResize.map((r) => r.appt.service_type)).toEqual([
+      'conductual',
+      'conductual',
+      'conductual',
+    ])
+    expect(limited.toCreate).toEqual([])
+  })
+
+  it('una terapia que se reactiva agenda sus horarios', () => {
+    const before = satTherapies.map((t) =>
+      t.service === 'sensorial' ? { ...t, active: false } : t,
+    )
+    const agendaSinSensorial = agendaSinEl26.filter((a) => a.service_type !== 'sensorial')
+    const full = planAgendaSync(decPattern(satServices), agendaSinSensorial, {
+      nowISO: DEC_NOW,
+      scheduledServices: scheduledServices(satTherapies),
+    })
+    const limited = limitSyncToPlanChange(
+      full,
+      { therapies: before, schedule: satSlots },
+      { therapies: satTherapies, schedule: satSlots },
+    )
+    expect(limited.toCreate.map((c) => `${c.service} ${c.starts_at.slice(0, 10)}`)).toEqual([
+      'sensorial 2026-12-05',
+      'sensorial 2026-12-12',
+      'sensorial 2026-12-19',
+      'sensorial 2026-12-26',
     ])
   })
 })

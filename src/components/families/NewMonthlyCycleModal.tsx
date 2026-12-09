@@ -21,7 +21,7 @@ import type {
   TreatmentPlan,
 } from '@/types/db'
 import { applyDiscount } from '@/lib/domain/discounts'
-import { isChildPaused } from '@/lib/domain/intake-pipeline'
+import { cycleBlockedByPhase, isChildPaused } from '@/lib/domain/intake-pipeline'
 import { activeSuspensions, isSuspended, suspensionRangeLabel } from '@/lib/domain/suspensions'
 import { listChildSuspensions } from '@/app/actions/child-suspensions'
 import type { ChildSuspension } from '@/types/db'
@@ -267,6 +267,8 @@ export function NewMonthlyCycleModal({
   // generarle después un ciclo nuevo — que le vuelve a agendar el mes completo
   // y, con el cobro automático, se lo cobra.
   const childPaused = isChildPaused(childPhaseCode)
+  // De alta o retirado: no se genera. El servidor también lo rechaza.
+  const phaseBlock = cycleBlockedByPhase(childPhaseCode)
 
   // ¿Se está generando el ciclo del mes en curso, ya empezado? Solo ahí tiene
   // sentido recortar las fechas del patrón que ya pasaron.
@@ -470,6 +472,10 @@ export function NewMonthlyCycleModal({
 
   function handleConfirm() {
     setConfirmError(null)
+    if (phaseBlock) {
+      setConfirmError(phaseBlock)
+      return
+    }
     if (periodAlreadyUsed) {
       setConfirmError('Ya existe un ciclo activo para este mes. Anulá el anterior primero.')
       return
@@ -526,6 +532,7 @@ export function NewMonthlyCycleModal({
   const canConfirm =
     !!dryRun &&
     !periodAlreadyUsed &&
+    !phaseBlock &&
     !isConfirming
 
   return (
@@ -865,6 +872,13 @@ export function NewMonthlyCycleModal({
                         ? `${suspendedSkipped} fecha(s) del patrón caen en ese período: no se agendan ni se cobran.`
                         : 'Ninguna fecha de este mes cae en el período suspendido.'}
                     </p>
+                  </div>
+                )}
+
+                {phaseBlock && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                    <p className="font-semibold">No se le puede generar un ciclo.</p>
+                    <p className="mt-0.5">{phaseBlock}</p>
                   </div>
                 )}
 

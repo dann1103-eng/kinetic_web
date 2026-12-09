@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  cycleBlockedByPhase,
   isDischargeSupersededByReopen,
   isResumingTreatment,
   lastReopenedAt,
@@ -231,5 +232,27 @@ describe('isResumingTreatment', () => {
   it('moverse entre pausa y seguimiento no es reanudar', () => {
     expect(isResumingTreatment(SEGUIMIENTO, PAUSA)).toBe(false)
     expect(isResumingTreatment(ACTIVO, PAUSA)).toBe(false)
+  })
+})
+
+describe('cycleBlockedByPhase — a un niño cerrado no se le genera ciclo', () => {
+  it('bloquea a un niño retirado', () => {
+    // Caso real (nov 2026): retirado el 9-nov y el 24-nov se le generó el ciclo
+    // de diciembre, con citas y cobro, que la agenda mostraba sin nombre.
+    expect(cycleBlockedByPhase('5_2_retirado')).toMatch(/retirado/)
+  })
+
+  it('bloquea a un niño de alta', () => {
+    expect(cycleBlockedByPhase('5_1_alta_terapeutica')).toMatch(/alta/)
+  })
+
+  it('el mensaje dice qué hacer si volvió', () => {
+    expect(cycleBlockedByPhase('5_2_retirado')).toMatch(/reabr/i)
+  })
+
+  it('no bloquea a un niño activo ni en pausa (la pausa solo avisa)', () => {
+    expect(cycleBlockedByPhase('3_3_activo_en_terapias')).toBeNull()
+    expect(cycleBlockedByPhase('4_1_pausa_temporal')).toBeNull()
+    expect(cycleBlockedByPhase(null)).toBeNull()
   })
 })
