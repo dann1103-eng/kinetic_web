@@ -183,13 +183,17 @@ async function buildChargeSyncPlan(
   const extrasUsd = extraChargesTotal(
     normalizeExtraCharges((cycle as { extra_charges_json?: unknown }).extra_charges_json),
   )
+  // Una terapia apagada del plan no se cobra: al generar el ciclo recibe las
+  // mismas sesiones y precio que la activa, y sumarla duplicaba el mes.
   const therapyAmount = expectedCycleAmount(
-    synced.therapies.map((t) => ({
-      service: t.service,
-      sessions_per_month: Number(t.sessions_per_month ?? 0),
-      unit_cost_usd: Number(t.unit_cost_usd ?? 0),
-      billing_mode: t.billing_mode,
-    })),
+    synced.therapies
+      .filter((t) => t.active !== false)
+      .map((t) => ({
+        service: t.service,
+        sessions_per_month: Number(t.sessions_per_month ?? 0),
+        unit_cost_usd: Number(t.unit_cost_usd ?? 0),
+        billing_mode: t.billing_mode,
+      })),
     {
       kind: (cycle.discount_kind ?? 'none') as DiscountKind,
       value: Number(cycle.discount_value ?? 0),
