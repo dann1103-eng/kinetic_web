@@ -100,6 +100,7 @@ export async function buildCycleChargePreview(
     therapies: input.therapies,
     schedule: input.schedule,
     appointments: input.appointments,
+    makeupAppointmentIds: input.makeupAppointmentIds,
     paymentAmountUsd: Number(cycle.payment_amount_usd ?? 0),
     discountKind: cycle.discount_kind,
     discountValue: cycle.discount_value,
@@ -176,7 +177,10 @@ export async function buildCycleChargePreview(
 
   // Conteo real de la agenda del mes, con la MISMA regla del emparejado
   // automático (no cuenta reposiciones, lápidas ni citas suspendidas).
-  const agendaCounts = billableSessionCounts(input.appointments as unknown as ChargeableAppt[])
+  const agendaCounts = billableSessionCounts(
+    input.appointments as unknown as ChargeableAppt[],
+    input.makeupAppointmentIds,
+  )
 
   // Tolera que la 0185 no esté aplicada todavía: la columna llega `undefined` y
   // `normalizeExtraCharges` devuelve lista vacía en vez de romper.

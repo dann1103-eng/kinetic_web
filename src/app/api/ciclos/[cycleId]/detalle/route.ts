@@ -45,6 +45,7 @@ export async function GET(
     therapies: input.therapies,
     schedule: input.schedule,
     appointments: input.appointments,
+    makeupAppointmentIds: input.makeupAppointmentIds,
     paymentAmountUsd: Number(cycle.payment_amount_usd ?? 0),
     discountKind: cycle.discount_kind,
     discountValue: cycle.discount_value,

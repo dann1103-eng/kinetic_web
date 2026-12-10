@@ -30,10 +30,16 @@ const TZ = 'America/El_Salvador'
  * Todo lo demás cuenta, incluidas `no_show` / `late_cancel` / `cancelled`: la
  * sesión perdida se cobra este mes y se acredita el siguiente vía rollover
  * (`getCycleRolloverPreview`). Descontarla acá la acreditaría dos veces.
+ *
+ * Excepción: una reposición cambia de estado (pasa a `completed` o a `no_show`) y
+ * entonces ya no se reconoce por `status`. Esas se excluyen por id con el
+ * conjunto que arma `fetchMakeupAppointmentIds`.
  */
 export const CHARGE_EXCLUDED_STATUSES = ['rescheduled', 'replacement']
 
 export interface ChargeableAppt {
+  /** Para reconocer reposiciones (ver `fetchMakeupAppointmentIds`). */
+  id?: string
   service_type: string | null
   status: string
   event_type?: string | null
@@ -56,11 +62,17 @@ export function periodMonthOfSV(iso: string): string {
  * matutinos se excluyen: son mensualidad fija, su cantidad de citas no cambia
  * el cobro (mig 0147).
  */
-export function billableSessionCounts(appointments: ChargeableAppt[]): Map<string, number> {
+export function billableSessionCounts(
+  appointments: ChargeableAppt[],
+  makeupIds?: ReadonlySet<string>,
+): Map<string, number> {
   const counts = new Map<string, number>()
   for (const a of appointments) {
     if (a.event_type != null && a.event_type !== 'terapia') continue
     if (CHARGE_EXCLUDED_STATUSES.includes(a.status)) continue
+    // Reposición que ya cambió de estado (completada, o no asistió): repone una
+    // falta cobrada en su mes. Con el estado solo no se distingue de una cita común.
+    if (a.id && makeupIds?.has(a.id)) continue
     // Suspensión avisada: la familia avisó que no vendría. No se cobra.
     if (a.suspension_id) continue
     const svc = a.service_type

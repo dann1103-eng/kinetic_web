@@ -57,6 +57,47 @@ describe('billableSessionCounts', () => {
   })
 })
 
+describe('billableSessionCounts — una reposición cambia de estado', () => {
+  // La reposición nace 'replacement' (no se cobra) pero después pasa a
+  // 'completed' o 'no_show'. Se reconoce por su id, no por el estado.
+  const conId = (id: string, service: string, status: string) => ({ ...appt(service, status), id })
+  const reposiciones = new Set(['repo-8ene'])
+
+  it('NO cuenta una reposición a la que el niño/a no asistió (no_show)', () => {
+    const counts = billableSessionCounts(
+      [
+        conId('s-1', 'lenguaje', 'scheduled'),
+        conId('s-2', 'lenguaje', 'scheduled'),
+        conId('s-3', 'lenguaje', 'scheduled'),
+        conId('repo-8ene', 'lenguaje', 'no_show'),
+      ],
+      reposiciones,
+    )
+    expect(counts.get('lenguaje')).toBe(3)
+  })
+
+  it('NO cuenta una reposición ya completada', () => {
+    const counts = billableSessionCounts(
+      [conId('s-1', 'lenguaje', 'scheduled'), conId('repo-8ene', 'lenguaje', 'completed')],
+      reposiciones,
+    )
+    expect(counts.get('lenguaje')).toBe(1)
+  })
+
+  it('una falta común sigue contando aunque haya reposiciones en el mes', () => {
+    const counts = billableSessionCounts(
+      [conId('falta', 'lenguaje', 'no_show'), conId('repo-8ene', 'lenguaje', 'no_show')],
+      reposiciones,
+    )
+    expect(counts.get('lenguaje')).toBe(1)
+  })
+
+  it('sin el conjunto de reposiciones se comporta como antes', () => {
+    const counts = billableSessionCounts([conId('repo-8ene', 'lenguaje', 'no_show')])
+    expect(counts.get('lenguaje')).toBe(1)
+  })
+})
+
 describe('periodMonthOfSV', () => {
   it('usa la hora de El Salvador, no UTC', () => {
     // 2026-09-01T02:00Z = 31-ago 20:00 en SV → pertenece a agosto.

@@ -457,3 +457,52 @@ describe('buildCycleDetail — cargos libres (mig 0185)', () => {
     expect(data.total).toBe(66)
   })
 })
+
+describe('buildCycleDetail — reposiciones que ya no están en estado replacement', () => {
+  const therapies: TreatmentPlanTherapyEntry[] = [
+    { service: 'lenguaje', active: true, sessions_per_month: 3, unit_cost_usd: 25, billing_mode: 'per_session' },
+  ] as TreatmentPlanTherapyEntry[]
+  const regulares = [4, 11, 18].map((d) => ({
+    id: 'reg-' + d,
+    starts_at: `2027-01-${String(d).padStart(2, '0')}T15:00:00-06:00`,
+    service_type: 'lenguaje',
+    status: 'scheduled',
+  }))
+  const base = {
+    childName: 'Niño de prueba',
+    periodMonth: '2027-01-01',
+    therapies,
+    schedule: [] as TreatmentPlanScheduleSlot[],
+    paymentAmountUsd: 75,
+  }
+
+  it('una reposición ya completada se muestra como reposición sin costo, no como "agendada sin cobrar"', () => {
+    const data = buildCycleDetail({
+      ...base,
+      appointments: [
+        ...regulares,
+        { id: 'repo', starts_at: '2027-01-20T15:00:00-06:00', service_type: 'lenguaje', status: 'completed' },
+      ],
+      makeupAppointmentIds: new Set(['repo']),
+    })
+    const lenguaje = data.therapyBreakdowns.find((b) => b.service === 'lenguaje')
+    expect(lenguaje?.replacements).toBe(1)
+    expect(data.agendaNotes).toHaveLength(1)
+    expect(data.agendaNotes[0]).toContain('reposición sin costo')
+    expect(data.agendaNotes[0]).not.toContain('no está incluida')
+  })
+
+  it('una reposición a la que no asistió se nombra como inasistencia que no se cobra', () => {
+    const data = buildCycleDetail({
+      ...base,
+      appointments: [
+        ...regulares,
+        { id: 'repo', starts_at: '2027-01-08T15:00:00-06:00', service_type: 'lenguaje', status: 'no_show' },
+      ],
+      makeupAppointmentIds: new Set(['repo']),
+    })
+    expect(data.agendaNotes).toHaveLength(1)
+    expect(data.agendaNotes[0]).toContain('no asistió')
+    expect(data.agendaNotes[0]).toContain('No se está cobrando')
+  })
+})

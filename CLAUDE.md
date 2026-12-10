@@ -348,7 +348,7 @@ Ver sección "Legacy FM — referencia" al final. Sigue activo para pipeline, bi
 | **0183** | **Reposiciones individuales sin botón de iniciar sesión**: `start_therapy_session` (mig 0093) solo aceptaba citas `status='scheduled'` — una reposición nace directamente en `status='replacement'` (`resolve_absence_with_replacement`) y nunca pasa por `'scheduled'`, así que la RPC la rechazaba con `appointment_not_found_or_not_eligible`. Se amplía a `status in ('scheduled', 'replacement')`, misma firma. Acompaña un fix en `BigSessionCard.tsx` (el gate de los botones "Iniciar sesión"/"Inasistencia" en `/mi-dia` también solo aceptaba `'scheduled'`) — sin el fix de la RPC, el botón habría aparecido pero fallado al hacer clic. |
 | **0186** | RLS de escritura de `service_catalog` suma `coordinadora_familias` (`/catalogos`). Espejo en código: `CAN_MANAGE_CATALOG_ROLES` (`types/db.ts`). Estado de aplicación en prod: no verificado. |
 | **0187** | **Inasistencia de una reposición**: `mark_appointment_absence` (de 0160) solo aceptaba `status in ('scheduled','in_progress')`; una reposición vive en `'replacement'` y la RPC lanzaba `invalid_state_for_absence` ("La cita no está en un estado donde se pueda marcar inasistencia") — no había forma de reprogramar una reposición a la que el niño/a no llegó. Es el **mismo hueco que 0183** cerró en `start_therapy_session`: al ampliar un estado en un gate de UI, auditar TODAS las RPC de transición de cita, no solo la que reportaron. Se redefine verbatim de 0160 sumando `'replacement'`, misma firma. La reposición pasa a `no_show` y nace una ausencia NUEVA (`appointment_absences` es única por `appointment_id`) en `pending` → vuelve a `/aprobaciones`; su ventana de 30 días corre desde esa ausencia nueva. Acompaña el gate de "Marcar que no asistirá" en `AppointmentForm.tsx`. ✅ **Aplicada y verificada en prod (29-oct-2026)** contra `pg_proc`: una sola sobrecarga, acepta `replacement`, conserva la autorización de coordinación (0160) y el auto-waive matutino (0147). |
-| **0188** | **Precio del catálogo con "vigente desde"**: `service_catalog` gana `next_unit_price_usd` / `next_unit_price_bk_usd` / `next_price_from` (un cambio programado por artículo) + CHECK que los obliga a ir juntos. Sin ningún `next_*` el artículo se comporta como siempre. Ver sesión 9-dic-2026. **Sin aplicar todavía.** |
+| **0188** | **Precio del catálogo con "vigente desde"**: `service_catalog` gana `next_unit_price_usd` / `next_unit_price_bk_usd` / `next_price_from` (un cambio programado por artículo) + CHECK que los obliga a ir juntos. Sin ningún `next_*` el artículo se comporta como siempre. Ver sesión 9-dic-2026. ✅ **Aplicada y verificada en prod (9-dic-2026)**: 3 columnas + el CHECK `service_catalog_next_price_pair_check` en `information_schema`/`pg_constraint`. |
 
 > **IMPORTANTE**: aplicar migraciones manualmente en Supabase Dashboard (o vía
 > Management API `POST /v1/projects/<ref>/database/query` con el token del CLI —
@@ -364,9 +364,9 @@ Ver sección "Legacy FM — referencia" al final. Sigue activo para pipeline, bi
 > (read-lag del endpoint de query) — si la verificación no muestra el cambio,
 > reintentar la misma consulta de verificación antes de asumir que la
 > aplicación falló; no reaplicar a ciegas. No hay migración automática. **El
-> repo va hasta 0188; próximo libre = 0189.** ✅ Hasta la 0185 y la 0187 aplicadas y
-> verificadas en prod (la 0185 el 29-ago-2026, la 0187 el 29-oct-2026); la 0186 sin
-> verificar.
+> repo va hasta 0188; próximo libre = 0189.** ✅ Hasta la 0185, la 0187 y la 0188 aplicadas y
+> verificadas en prod (la 0185 el 29-ago-2026, la 0187 el 29-oct-2026, la 0188 el
+> 9-dic-2026); la 0186 sin verificar.
 > ⚠️ Hay DOS archivos con historia sobre el prefijo 0173 (biweekly_offset y
 > el de menciones renombrado a 0176) — ambos aplicados; no re-correr ninguno
 > de los dos por el nombre viejo.
@@ -396,7 +396,7 @@ Ver sección "Legacy FM — referencia" al final. Sigue activo para pipeline, bi
 > el KPI y el calendario del panel del niño (28-ago).
 
 ## Sesión 9 dic 2026 — precios del catálogo "vigentes desde" + limpieza de cierre de año
-Mig **0188** (sin aplicar). Tests: `catalog-schedule.test.ts` (24). Total 492 en verde.
+Mig **0188** (aplicada y verificada). Tests: `catalog-schedule.test.ts` (24). Total 492 en verde.
 
 - **Pedido**: subir en enero de 2027 las matrículas y mensualidades de los programas
   matutinos SIN tocar los ciclos de diciembre, y que el sistema **pregunte desde cuándo**
@@ -442,6 +442,50 @@ Mig **0188** (sin aplicar). Tests: `catalog-schedule.test.ts` (24). Total 492 en
   individuales" (últ. día 19-dic/sáb 19, regreso 11-ene/sáb 9). Un cierre aplica a todo.
   El RPC `compute_monthly_appointment_candidates` y la generación de sesiones de grupo
   saltan solo lo cargado en `institutional_calendar`.
+
+- **Retirados (9-dic-2026)**: tres niños retirados entre el 3 y el 7-dic, con 0 sesiones
+  en diciembre y ciclos sin pagar → se anularon sus ciclos pendientes (dic y, en dos de
+  ellos, ene) con «Anular todo». Un cuarto retirado no tenía ciclo de diciembre. La fecha de retiro se ve en la ficha → «Ver historial» del
+  pipeline (el widget solo muestra la fase; las fechas están en el historial).
+- **Hallazgo — retirar NO saca al niño del grupo matutino**: `advanceChildPhase` a 5.x
+  cancela las citas individuales, pero `program_group_members` queda `active=true`, así que
+  el niño sigue en la lista de la miss y con sesiones «programadas» (un caso tenía
+  23 en diciembre). Había 5 retirados en grupos (retirados desde oct–dic): se quitaron a mano desde
+  `/operacion/grupos` → «Quitar» (soft, `active=false`, conserva el historial).
+  **Pendiente de código**: desactivar la membresía al pasar a una fase terminal.
+- **Cierre de fin de año — citas sueltas**: una del vie 25-dic se
+  borró con OK de Kinetic (su diciembre ya estaba pagado: la diferencia pasó como crédito a
+  enero). Las dos de otro niño del vie 8-ene (15:00 Hazel y 16:00 Laura) **NO se
+  borraron: son REPOSICIONES**. `deleteAppointment` no toca `appointment_absences`, así que
+  borrarlas deja la inasistencia como «repuesta» sin cita y el niño pierde la reposición
+  (ya no sale en /aprobaciones). Hay que **reprogramarlas** a una fecha posterior al cierre.
+  Regla: antes de borrar una cita de la agenda, comprobar que NO sea reposición.
+  **Resolución (9-dic-2026, Kinetic: «dejalas pendientes de reposición»)**: se marcaron
+  las dos con «Marcar que no asistirá» (mig 0187) → pasan a `no_show` y nace una ausencia
+  nueva `pending` en /aprobaciones, a reprogramar después del 11-ene.
+- **Hallazgo — una reposición cambia de estado y se volvía cobrable (ARREGLADO)**:
+  `billableSessionCounts` excluía `replacement` por **estado**, pero la reposición nace
+  `replacement` y después pasa a `completed` (la tomó) o `no_show` (no llegó). Ya sin ese
+  estado contaba como sesión cobrable → doble cobro de una falta que ya se cobró en su
+  mes. Caso real: las dos reposiciones del 8-ene de arriba, al marcarlas «no asistirá»: la
+  revisión de enero-2027 pasó a «cobra 3 → agendadas 4» (+$45). Lo mismo le pasaba a
+  **toda reposición completada** en cuanto algo re-sincronizaba el mes.
+  **Fix**: una reposición se reconoce por el **vínculo de la ausencia que repone**
+  (`appointment_absences.replacement_appointment_id`), no por el estado —
+  `src/lib/domain/billing/makeup-appointments.ts` (`fetchMakeupAppointmentIds`, también
+  reconoce la cita nueva que nace de reagendar una reposición, por su padre). Se pasa como
+  2.º argumento a `billableSessionCounts` en los 4 caminos (sync por cita, revisión de
+  cobros, previsualización del detalle y conteo de «ya dadas» al regenerar) y a
+  `buildCycleDetail` (`makeupAppointmentIds`): una reposición ya tomada se muestra como
+  «reposición sin costo»; una a la que NO asistió sigue como inasistencia no cobrada.
+  Si la lectura falla devuelve vacío (la regla vuelve a ser por estado) — no tumba el cobro.
+  14 tests nuevos (506 en total). **Efecto en datos**: al re-sincronizar, un mes donde ya
+  se había contado una reposición completada **baja** su cobro (un mes pagado lo manda
+  como crédito al siguiente); es la regla documentada, pero conviene mirar
+  «Revisar el mes» antes de emparejar. Pendiente verificar en prod tras el deploy: enero
+  2027 ya no debe listar a ese niño.
+  Misma pasada de la revisión: otro ciclo de enero tiene el detalle cuadrado con
+  la agenda pero el monto registrado en $60 y debería ser $120 — sin investigar.
 
 ## Sesión 8 dic 2026 — guardar el plan reponía fechas quitadas a propósito (y cobraba de más)
 Sin migración. Tests: `agenda-plan-sync.test.ts` (+7), `agenda-charge-sync.test.ts` (+6),

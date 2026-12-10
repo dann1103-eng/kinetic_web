@@ -29,6 +29,7 @@ import {
   billableSessionCounts,
   type ChargeableAppt,
 } from '@/lib/domain/billing/agenda-charge-sync'
+import { fetchMakeupAppointmentIds } from '@/lib/domain/billing/makeup-appointments'
 import {
   expectedCycleAmount,
   isCycleEditable,
@@ -332,7 +333,12 @@ export async function dryRunCycleRegeneration(
       .eq('event_type', 'terapia')
       .gte('starts_at', startISO)
       .lt('starts_at', new Date(nowMs).toISOString())
-    for (const [service, n] of billableSessionCounts((pastRaw ?? []) as ChargeableAppt[])) {
+    const pastAppts = (pastRaw ?? []) as (ChargeableAppt & {
+      id: string
+      parent_appointment_id?: string | null
+    })[]
+    const pastMakeups = await fetchMakeupAppointmentIds(supabase, pastAppts)
+    for (const [service, n] of billableSessionCounts(pastAppts, pastMakeups)) {
       preservedPast[service] = n
     }
   }

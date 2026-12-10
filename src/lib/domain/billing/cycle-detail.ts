@@ -51,6 +51,8 @@ export const DOW_LABEL: Record<string, string> = {
 const JS_DOW_TO_KEY = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']
 
 export interface CycleDetailAppt {
+  /** Para reconocer reposiciones que ya cambiaron de estado (`makeupAppointmentIds`). */
+  id?: string
   starts_at: string
   service_type: string | null
   status: string
@@ -178,6 +180,12 @@ export interface BuildCycleDetailInput {
   extraCharges?: ExtraChargeLine[]
   /** Diferencia arrastrada a la mensualidad siguiente (mig 0177/0178). */
   billingAdjustmentUsd?: number | null
+  /**
+   * Citas que reponen una falta ya cobrada (`fetchMakeupAppointmentIds`). Una
+   * reposición nace `replacement` pero pasa a `completed`/`no_show`: sin este
+   * conjunto ya no se distingue de una cita común.
+   */
+  makeupAppointmentIds?: ReadonlySet<string>
 }
 
 export function buildCycleDetail(input: BuildCycleDetailInput): CycleDetailData {
@@ -186,6 +194,15 @@ export function buildCycleDetail(input: BuildCycleDetailInput): CycleDetailData 
   // Día de semana del 1ro (lunes = 0). Se usa UTC para evitar corrimientos de TZ.
   const firstJsDow = new Date(Date.UTC(year, month - 1, 1)).getUTCDay()
   const firstDowIndexMon = (firstJsDow + 6) % 7
+
+  // Reposición que ya se tomó (o está en curso): sin costo, igual que cuando
+  // todavía era `replacement`. Si NO asistió se deja como inasistencia (se nombra
+  // abajo como "sesión a la que no asistió") y la fecha sigue marcada.
+  const isAttendedMakeup = (a: CycleDetailAppt) =>
+    !!a.id &&
+    !!input.makeupAppointmentIds?.has(a.id) &&
+    a.status !== 'no_show' &&
+    a.status !== 'late_cancel'
 
   // Solo citas que no se cancelaron/reagendaron cuentan para el detalle.
   const liveAppts = input.appointments.filter(
@@ -210,7 +227,7 @@ export function buildCycleDetail(input: BuildCycleDetailInput): CycleDetailData 
   for (const a of liveAppts) {
     const svc = a.service_type ?? 'otra'
     const { day, dow } = svParts(a.starts_at)
-    const isReplacement = a.status === 'replacement'
+    const isReplacement = a.status === 'replacement' || isAttendedMakeup(a)
     if (day >= 1 && day <= daysInMonth) {
       dayHasAppt[day] = true
       if (isReplacement) dayHasReplacement[day] = true
@@ -229,13 +246,17 @@ export function buildCycleDetail(input: BuildCycleDetailInput): CycleDetailData 
     }
   }
 
-  // Citas cobrables del mes, con la MISMA regla que usa el sync agenda→cobro
+  // Citas cobrables del mes, con la regla del sync agenda→cobro
   // (`billableSessionCounts`): así el aviso de diferencia no salta en falso.
   // Ojo: incluye las `cancelled`, que sí se cobran este mes y se acreditan el
   // siguiente por rollover — por eso no se calcula sobre `liveAppts`.
+  // Única diferencia a propósito: una reposición a la que NO asistió se deja
+  // contada acá, para que el aviso "sesión a la que no asistió, no se cobra"
+  // explique la fecha que queda marcada en el calendario.
   const billableApptByService = new Map<string, number>()
   for (const a of input.appointments) {
     if (CHARGE_EXCLUDED_STATUSES.includes(a.status)) continue
+    if (isAttendedMakeup(a)) continue // reposición ya tomada: repone una falta cobrada
     if (a.suspension_id) continue // suspensión avisada: no se cobra
     const svc = a.service_type ?? 'otra'
     billableApptByService.set(svc, (billableApptByService.get(svc) ?? 0) + 1)

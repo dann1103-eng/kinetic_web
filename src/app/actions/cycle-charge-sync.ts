@@ -40,6 +40,7 @@ import {
   therapiesSyncedToAgenda,
   type ChargeableAppt,
 } from '@/lib/domain/billing/agenda-charge-sync'
+import { fetchMakeupAppointmentIds } from '@/lib/domain/billing/makeup-appointments'
 import { isChildPaused } from '@/lib/domain/intake-pipeline'
 import { createInvoiceForCycle } from './kinetic-invoices'
 import type {
@@ -137,7 +138,14 @@ async function buildChargeSyncPlan(
   // niño de solo programa matutino igual puede tener el precio de su mensualidad
   // en cero en el snapshot, y ese respaldo hay que hacerlo. `therapiesSyncedToAgenda`
   // decide si hay algo que cambiar.
-  const counts = billableSessionCounts((apptsRaw ?? []) as ChargeableAppt[])
+  // Una reposición que ya se tomó (o a la que no asistió) repone una falta cobrada
+  // en su mes: no se cobra de nuevo aunque ya no esté en estado `replacement`.
+  const appts = (apptsRaw ?? []) as (ChargeableAppt & {
+    id: string
+    parent_appointment_id?: string | null
+  })[]
+  const makeupIds = await fetchMakeupAppointmentIds(admin, appts)
+  const counts = billableSessionCounts(appts, makeupIds)
 
   const snapshot = (cycle.treatment_plan_snapshot ?? {}) as {
     therapies_json?: TreatmentPlanTherapyEntry[]

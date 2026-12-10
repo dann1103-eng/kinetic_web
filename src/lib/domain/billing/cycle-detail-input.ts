@@ -19,6 +19,7 @@ import type {
   TreatmentPlanTherapyEntry,
 } from '@/types/db'
 import type { CycleDetailAppt } from './cycle-detail'
+import { fetchMakeupAppointmentIds } from './makeup-appointments'
 
 const TZ = 'America/El_Salvador'
 
@@ -30,6 +31,8 @@ export interface CycleDetailInput {
   therapies: TreatmentPlanTherapyEntry[]
   schedule: TreatmentPlanScheduleSlot[]
   appointments: CycleDetailAppt[]
+  /** Citas que reponen una falta ya cobrada (no se cobran de nuevo). */
+  makeupAppointmentIds: ReadonlySet<string>
 }
 
 /** `null` si el ciclo no existe. */
@@ -86,12 +89,21 @@ export async function loadCycleDetailInput(
     .lt('starts_at', endISO)
     .order('starts_at')
 
+  const appointments = (apptsRaw ?? []) as (CycleDetailAppt & {
+    parent_appointment_id?: string | null
+  })[]
+  const makeupAppointmentIds = await fetchMakeupAppointmentIds(
+    supabase,
+    appointments.flatMap((a) => (a.id ? [{ ...a, id: a.id }] : [])),
+  )
+
   return {
     cycle,
     childName,
     periodMonth: `${ym}-01`,
     therapies: snapshot.therapies_json ?? [],
     schedule,
-    appointments: (apptsRaw ?? []) as CycleDetailAppt[],
+    appointments,
+    makeupAppointmentIds,
   }
 }
