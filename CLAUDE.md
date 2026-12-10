@@ -408,6 +408,17 @@ Spec y plan en `docs/superpowers/{specs,plans}/2026-12-10-deshacer-asistencia*`.
   prueba. Falta ver «Deshacer» en el Mi día de una miss. La revisión de cobros de enero
   2027 ya no lista la reposición no asistida (queda verificado `0d00f8a`).
 
+### La revisión de cobros sumaba las terapias apagadas del plan
+Un plan con la misma terapia dos veces (una activa y otra sin la casilla «Activa») hacía
+que `buildChargeSyncPlan` sumara las dos: la revisión proponía el doble y el ajuste
+automático (crear/mover/borrar cita o guardar el plan) lo habría cobrado. La factura y el
+detalle ya excluían la apagada. Fix + 2 tests en `cycle-charge-sync.test.ts` (publicado).
+**Regla**: toda suma sobre `therapies_json` filtra `active !== false`. En prod solo un
+plan tenía ese caso y ningún monto llegó a duplicarse.
+Aparte, ese ciclo de enero estaba al precio de media hora ($20) en una sesión de 60 min:
+se corrigió a $40 desde «Detalle de pago» y se regeneró su factura ($120). Al generar un
+ciclo con sesiones de 60 min el precio **se ajusta a mano** (el catálogo cotiza 30 min).
+
 > **Las citas leftover de programa matutino son una trampa recurrente.**
 > `regenerateMorningAppointments` crea una cita por-niño (`event_type =
 > 'programa_matutino'`, `status='scheduled'` para siempre, mig 0151) ADEMÁS de la
@@ -506,8 +517,8 @@ Mig **0188** (aplicada y verificada). Tests: `catalog-schedule.test.ts` (24). To
   como crédito al siguiente); es la regla documentada, pero conviene mirar
   «Revisar el mes» antes de emparejar. Pendiente verificar en prod tras el deploy: enero
   2027 ya no debe listar a ese niño.
-  Misma pasada de la revisión: otro ciclo de enero tiene el detalle cuadrado con
-  la agenda pero el monto registrado en $60 y debería ser $120 — sin investigar.
+  Misma pasada de la revisión: otro ciclo de enero salía con «$60 → $120» — resuelto el
+  10-dic (ver abajo).
 
 ## Sesión 8 dic 2026 — guardar el plan reponía fechas quitadas a propósito (y cobraba de más)
 Sin migración. Tests: `agenda-plan-sync.test.ts` (+7), `agenda-charge-sync.test.ts` (+6),
