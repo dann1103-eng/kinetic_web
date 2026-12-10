@@ -194,6 +194,17 @@ export const CAN_MANAGE_CATALOG_ROLES: UserRole[] = [
   'coordinadora_familias',
 ]
 
+/**
+ * Roles que corrigen la asistencia de cualquier terapia desde la agenda
+ * (`attendance-correction`). La terapista solo deshace lo suyo, el mismo día.
+ */
+export const CAN_CORRECT_ATTENDANCE_ROLES: UserRole[] = [
+  'admin',
+  'directora',
+  'coordinadora_terapias',
+  'coordinadora_familias',
+]
+
 export type ConversationType = 'dm' | 'channel' | 'voice_channel'
 
 export type CallModality = 'voice' | 'video' | 'screen'
@@ -2534,6 +2545,12 @@ export interface Database {
         Update: never
         Relationships: []
       }
+      appointment_corrections: {
+        Row: AsRow<AppointmentCorrection>
+        Insert: Omit<AppointmentCorrection, 'id' | 'created_at'>
+        Update: never
+        Relationships: []
+      }
       appointment_absences: {
         Row: AsRow<AppointmentAbsence>
         Insert: {
@@ -3972,6 +3989,21 @@ export const ABSENCE_STATUS_LABELS: Record<AppointmentAbsenceStatus, string> = {
   pending: 'Pendiente de reagendar',
   replaced: 'Reagendada',
   waived: 'No se repone',
+}
+
+/** Registro de «Deshacer» y «Corregir asistencia» (mig 0189). */
+export interface AppointmentCorrection {
+  id: string
+  appointment_id: string | null
+  child_id: string | null
+  actor_user_id: string | null
+  actor_name: string
+  action: string
+  from_status: string
+  to_status: string
+  reason: string | null
+  snapshot: Record<string, unknown>
+  created_at: string
 }
 
 export interface AppointmentAbsence {

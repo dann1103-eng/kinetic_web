@@ -350,6 +350,8 @@ Ver sección "Legacy FM — referencia" al final. Sigue activo para pipeline, bi
 | **0187** | **Inasistencia de una reposición**: `mark_appointment_absence` (de 0160) solo aceptaba `status in ('scheduled','in_progress')`; una reposición vive en `'replacement'` y la RPC lanzaba `invalid_state_for_absence` ("La cita no está en un estado donde se pueda marcar inasistencia") — no había forma de reprogramar una reposición a la que el niño/a no llegó. Es el **mismo hueco que 0183** cerró en `start_therapy_session`: al ampliar un estado en un gate de UI, auditar TODAS las RPC de transición de cita, no solo la que reportaron. Se redefine verbatim de 0160 sumando `'replacement'`, misma firma. La reposición pasa a `no_show` y nace una ausencia NUEVA (`appointment_absences` es única por `appointment_id`) en `pending` → vuelve a `/aprobaciones`; su ventana de 30 días corre desde esa ausencia nueva. Acompaña el gate de "Marcar que no asistirá" en `AppointmentForm.tsx`. ✅ **Aplicada y verificada en prod (29-oct-2026)** contra `pg_proc`: una sola sobrecarga, acepta `replacement`, conserva la autorización de coordinación (0160) y el auto-waive matutino (0147). |
 | **0188** | **Precio del catálogo con "vigente desde"**: `service_catalog` gana `next_unit_price_usd` / `next_unit_price_bk_usd` / `next_price_from` (un cambio programado por artículo) + CHECK que los obliga a ir juntos. Sin ningún `next_*` el artículo se comporta como siempre. Ver sesión 9-dic-2026. ✅ **Aplicada y verificada en prod (9-dic-2026)**: 3 columnas + el CHECK `service_catalog_next_price_pair_check` en `information_schema`/`pg_constraint`. |
 
+| **0189** | **Registro de «Deshacer» y «Corregir asistencia»**: tabla `appointment_corrections` (quién, cuándo, motivo, estado anterior y nuevo, copia de las horas). RLS sin políticas: solo service role. ⚠️ **Sin aplicar** — sin ella los botones nuevos avisan y no cambian nada. |
+
 > **IMPORTANTE**: aplicar migraciones manualmente en Supabase Dashboard (o vía
 > Management API `POST /v1/projects/<ref>/database/query` con el token del CLI —
 > el token del CLI vive en Windows Credential Manager, target `Supabase CLI:supabase`,
@@ -364,7 +366,7 @@ Ver sección "Legacy FM — referencia" al final. Sigue activo para pipeline, bi
 > (read-lag del endpoint de query) — si la verificación no muestra el cambio,
 > reintentar la misma consulta de verificación antes de asumir que la
 > aplicación falló; no reaplicar a ciegas. No hay migración automática. **El
-> repo va hasta 0188; próximo libre = 0189.** ✅ Hasta la 0185, la 0187 y la 0188 aplicadas y
+> repo va hasta 0189; próximo libre = 0190.** ✅ Hasta la 0185, la 0187 y la 0188 aplicadas y
 > verificadas en prod (la 0185 el 29-ago-2026, la 0187 el 29-oct-2026, la 0188 el
 > 9-dic-2026); la 0186 sin verificar.
 > ⚠️ Hay DOS archivos con historia sobre el prefijo 0173 (biweekly_offset y
@@ -385,6 +387,24 @@ Ver sección "Legacy FM — referencia" al final. Sigue activo para pipeline, bi
 ---
 
 # Estado del proyecto — junio–agosto 2026
+
+## Sesión 10 dic 2026 — deshacer y corregir asistencia (mig 0189)
+Spec y plan en `docs/superpowers/{specs,plans}/2026-12-10-deshacer-asistencia*`.
+- **Pedido**: una miss marcaba por error (iniciar, finalizar, inasistencia) y, ya
+  entregado el niño o pasado el día, nadie podía corregirlo: sin inasistencia no nace
+  la reposición y no quedaba con qué explicarlo a la familia.
+- **Reglas** en `src/lib/domain/attendance-correction.ts` (puras): **Deshacer** (Mi día,
+  la miss, mismo día y antes de entregar, un paso atrás) y **Corregir asistencia**
+  (agenda; `CAN_CORRECT_ATTENDANCE_ROLES`, cualquier fecha, con motivo: No asistió /
+  Sí asistió / Volver a pendiente). Reemplaza a «Reanudar».
+- **Invariantes**: el registro se escribe primero y la cita de última (repetir completa lo
+  que falló); «Sí asistió» deja `completed_at` nulo (si no, salta «¿sigue ahí?»); una
+  reposición ya dada o faltada no se puede anular; con reporte de sesión escrito no se
+  borra el inicio (`session_reports` cae en cascada con la sesión). El cobro no cambia.
+- La ventana de la cita muestra el **registro de asistencia** (horas y personas).
+- De paso: «Inasistencia» sobre una terapia en curso ahora cierra la sesión.
+- Falta: aplicar la 0189 antes de publicar, y probarlo en producción (esta Mac no tiene
+  acceso a la base).
 
 > **Las citas leftover de programa matutino son una trampa recurrente.**
 > `regenerateMorningAppointments` crea una cita por-niño (`event_type =

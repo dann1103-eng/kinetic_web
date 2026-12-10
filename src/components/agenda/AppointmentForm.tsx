@@ -11,6 +11,7 @@ import {
   updateAppointment,
 } from '@/app/actions/appointments'
 import { markAbsence } from '@/app/actions/absences'
+import { AttendancePanel } from '@/components/agenda/AttendancePanel'
 import { useDialogA11y } from '@/hooks/useDialogA11y'
 import {
   EVENT_TYPE_LABELS,
@@ -730,6 +731,17 @@ export function AppointmentForm({
                 className="w-full text-sm px-3 py-2 bg-fm-background border border-fm-surface-container-high rounded-xl focus:outline-none focus:border-fm-primary"
               />
             </fieldset>
+
+            {existingAppointment?.child_id &&
+              existingAppointment.event_type !== 'programa_matutino' && (
+                <AttendancePanel
+                  appointmentId={existingAppointment.id}
+                  onCorrected={() => {
+                    onClose()
+                    router.refresh()
+                  }}
+                />
+              )}
 
             {error && (
               <p role="alert" className="text-xs text-fm-error">

@@ -20,7 +20,7 @@ async function getActor() {
   return { supabase, actorId: ctx.appUser.id, actorRole: ctx.appUser.role }
 }
 
-/** Roles de gestión que pueden reanudar / marcar incompleta la sesión de otra terapista. */
+/** Roles de gestión que pueden marcar incompleta la sesión de otra terapista. */
 const SESSION_OVERRIDE_ROLES = ['admin', 'directora', 'coordinadora_terapias']
 
 export async function startTherapySession(appointmentId: string): Promise<
@@ -138,68 +138,6 @@ export async function completeFreePerson(appointmentId: string): Promise<
 }
 
 /**
- * Reanuda una sesión finalizada por error: therapy_sessions vuelve a 'active'
- * (ended_at=null) y la cita a 'in_progress' (completed_at=null, para apagar el
- * timer de despacho). Solo si el niño NO fue despachado/entregado todavía.
- *
- * Escrituras vía admin client gateadas por rol en código (patrón del repo);
- * puede hacerlo la terapista dueña de la sesión o gestión (admin/directora/
- * coordinadora_terapias).
- */
-export async function resumeTherapySession(sessionId: string): Promise<
-  { ok: true } | { ok: false; error: string }
-> {
-  const { actorId, actorRole } = await getActor()
-  const admin = createAdminClient()
-
-  const { data: session } = await admin
-    .from('therapy_sessions')
-    .select('id, appointment_id, therapist_id, status, ended_at')
-    .eq('id', sessionId)
-    .maybeSingle()
-  if (!session) return { ok: false, error: 'Sesión no encontrada.' }
-
-  const canOverride = SESSION_OVERRIDE_ROLES.includes(actorRole)
-  if (session.therapist_id !== actorId && !canOverride) {
-    return { ok: false, error: 'Sin permisos para reanudar esta sesión.' }
-  }
-  if (session.status !== 'completed' && !session.ended_at) {
-    return { ok: false, error: 'La sesión no está finalizada.' }
-  }
-
-  const { data: appt } = await admin
-    .from('appointments')
-    .select('id, status, dispatched_at, handed_to_reception_at')
-    .eq('id', session.appointment_id)
-    .maybeSingle()
-  if (!appt) return { ok: false, error: 'Cita no encontrada.' }
-  if (appt.dispatched_at || appt.handed_to_reception_at) {
-    return {
-      ok: false,
-      error: 'El niño/a ya fue entregado/despachado — no se puede reanudar la sesión.',
-    }
-  }
-  if (appt.status !== 'completed') {
-    return { ok: false, error: 'La cita no está en estado completada.' }
-  }
-
-  const { error: sessErr } = await admin
-    .from('therapy_sessions')
-    .update({ status: 'active', ended_at: null })
-    .eq('id', sessionId)
-  if (sessErr) return { ok: false, error: sessErr.message }
-
-  const { error: apptErr } = await admin
-    .from('appointments')
-    .update({ status: 'in_progress', completed_at: null })
-    .eq('id', session.appointment_id)
-  if (apptErr) return { ok: false, error: apptErr.message }
-
-  revalidatePath('/mi-dia')
-  return { ok: true }
-}
-
-/**
  * Reposición de emergencia: la sesión se inició pero el niño/a salió a mitad
  * (no cooperó / emergencia) y no se pudo dar la terapia. Marca la cita como
  * NO completada (no cuenta para cobro por terapia ni asistencia) y crea la
@@ -227,7 +165,7 @@ export async function emergencyIncomplete(
     return { ok: false, error: 'La cita no está en un estado válido para reposición de emergencia.' }
   }
   if (appt.dispatched_at || appt.handed_to_reception_at) {
-    return { ok: false, error: 'El niño/a ya fue entregado/despachado — usá la inasistencia normal con la coordinadora.' }
+    return { ok: false, error: 'El niño/a ya fue entregado/despachado. Pedile a coordinación que use «Corregir asistencia» en la agenda.' }
   }
 
   const canOverride = SESSION_OVERRIDE_ROLES.includes(actorRole)

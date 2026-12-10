@@ -6,10 +6,10 @@ import {
   startTherapySession,
   finishTherapySession,
   completeFreePerson,
-  resumeTherapySession,
   emergencyIncomplete,
 } from '@/app/actions/therapy-sessions'
 import { markAbsence } from '@/app/actions/absences'
+import { applyAttendanceCorrection } from '@/app/actions/attendance-corrections'
 import { dispatchChild, handToReception } from '@/app/actions/dispatch'
 import { ReportButton } from '@/components/agenda/SessionCard'
 import { formatElapsed, formatDuration, getInitials } from '@/lib/domain/sessions'
@@ -113,15 +113,32 @@ export function BigSessionCard({
     })
   }
 
-  const handleResume = () => {
-    if (!session) return
-    if (!confirm('¿Reanudar la sesión? Volverá a estado "en curso" con el cronómetro activo.')) return
+  const handleUndo = () => {
+    const question =
+      appointment.status === 'in_progress'
+        ? '¿Deshacer el inicio? La cita vuelve a pendiente y se borra el cronómetro.'
+        : appointment.status === 'completed'
+          ? '¿Deshacer «Finalizar»? La sesión vuelve a estar en curso.'
+          : '¿Deshacer la inasistencia? La cita vuelve a pendiente y se quita la solicitud de reposición.'
+    if (!confirm(question)) return
     startTransition(async () => {
-      const result = await resumeTherapySession(session.id)
+      const result = await applyAttendanceCorrection(appointment.id, 'undo')
       if (!result.ok) alert(result.error)
       router.refresh()
     })
   }
+
+  const undoButton = (
+    <button
+      type="button"
+      disabled={isPending || absencePending || emergencyPending}
+      onClick={handleUndo}
+      className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-fm-surface-container text-fm-on-surface-variant hover:bg-fm-surface-container-high disabled:opacity-60"
+      title="¿Lo marcaste por error? Regresa un paso."
+    >
+      ↺ Deshacer
+    </button>
+  )
 
   const handleConfirmEmergency = () => {
     setEmergencyError(null)
@@ -208,6 +225,7 @@ export function BigSessionCard({
               Esperando reagendamiento
             </span>
           )}
+          {!isFreePerson && <span className="ml-auto">{undoButton}</span>}
         </div>
       ) : (
         <div className="mt-8 flex items-end justify-between gap-4">
@@ -287,6 +305,7 @@ export function BigSessionCard({
             >
               Inasistencia
             </button>
+            {undoButton}
           </>
         )}
 
@@ -383,15 +402,7 @@ export function BigSessionCard({
               {!appointment.dispatched_at &&
                 !(appointment as { handed_to_reception_at?: string | null }).handed_to_reception_at && (
                   <>
-                    <button
-                      type="button"
-                      disabled={isPending || emergencyPending}
-                      onClick={handleResume}
-                      className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-fm-surface-container text-fm-on-surface-variant hover:bg-fm-surface-container-high disabled:opacity-60"
-                      title="¿Finalizaste por error? Reanudá la sesión — vuelve a en curso."
-                    >
-                      ↺ Reanudar
-                    </button>
+                    {undoButton}
                     <button
                       type="button"
                       disabled={isPending || emergencyPending}

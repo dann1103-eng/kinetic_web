@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
+import { createAdminClient } from '@/lib/supabase/admin'
 import { getEffectiveUser } from '@/lib/auth/effective-user'
 import { isAbsenceExpired, REPLACEMENT_WINDOW_DAYS } from '@/lib/domain/absence'
 import {
@@ -49,6 +50,13 @@ export async function markAbsence(
     }
     return { ok: false, error: 'Error al marcar inasistencia.' }
   }
+
+  // Marcada sobre una terapia en curso, la RPC deja la sesión abierta.
+  await createAdminClient()
+    .from('therapy_sessions')
+    .update({ status: 'completed', ended_at: new Date().toISOString() })
+    .eq('appointment_id', appointmentId)
+    .is('ended_at', null)
 
   revalidatePath('/mi-dia')
   revalidatePath('/aprobaciones')
